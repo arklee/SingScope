@@ -1,0 +1,64 @@
+import SwiftUI
+import Monitor
+
+func bytes(_ value: Double) -> String {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    var amount = value, i = 0
+    while amount >= 1000 && i < units.count - 1 { amount /= 1000; i += 1 }
+    return String(format: amount >= 100 || i == 0 ? "%.0f " : "%.2f ", amount) + units[i]
+}
+
+@MainActor final class Model: ObservableObject {
+    @Published var frame: Frame?
+    @Published var points: [Rate] = []
+    @Published var source: Controller?
+    @Published var failed = false
+    var changed: (() -> Void)?
+    private var task: Task<Void, Never>?
+    private var meter = Meter()
+    private var tick = 100
+    var label: String { source.map { "本机 · 127.0.0.1:\($0.port)" } ?? "离线演示" }
+
+    func start(_ controller: Controller? = nil) {
+        task?.cancel()
+        source = controller
+        meter = Meter()
+        failed = false
+        frame = nil
+        points = []
+        if controller == nil {
+            for _ in 0...60 { demo() }
+        }
+        changed?()
+        task = Task {
+            while !Task.isCancelled {
+                if let controller {
+                    do {
+                        let snapshot = try await controller.read()
+                        guard !Task.isCancelled else { return }
+                        failed = false
+                        accept(snapshot, time: Date().timeIntervalSinceReferenceDate)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        failed = true
+                        meter = Meter()
+                        points = []
+                        frame = nil
+                    }
+                } else { demo() }
+                changed?()
+                try? await Task.sleep(for: .seconds(failed ? 4 : 1))
+            }
+        }
+    }
+    private func demo() {
+        tick += 1
+        accept(Demo.snapshot(tick), time: Double(tick))
+    }
+    private func accept(_ snapshot: Snapshot, time: Double) {
+        let result = meter.sample(snapshot, at: time)
+        frame = result
+        points.append(result.rate)
+        if points.count > 60 { points.removeFirst() }
+    }
+}

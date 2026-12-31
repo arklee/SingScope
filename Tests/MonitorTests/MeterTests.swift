@@ -1,0 +1,47 @@
+import Testing
+import Foundation
+@testable import Monitor
+
+@Test func sampling() {
+    var meter = Meter()
+    let first = Demo.snapshot(100)
+    let next = Demo.snapshot(101)
+    #expect(meter.sample(first, at: 1).rate == Rate())
+    let frame = meter.sample(next, at: 3)
+    #expect(frame.rate.down == Double(next.downloadTotal - first.downloadTotal) / 2)
+    #expect(frame.rows(.app).count == 5)
+    #expect(frame.rows(.app, query: "safari").first?.flows.count == 2)
+    #expect(frame.rows(.connection, query: "192.0.2.1").count == 1)
+    #expect(frame.rows(.host).count == 6)
+    #expect(frame.rows(.ip).count == 6)
+    #expect(frame.rows(.app).reduce(0) { $0 + $1.rate.down } == frame.rate.down)
+}
+
+@Test func resets() {
+    var meter = Meter()
+    _ = meter.sample(Demo.snapshot(100), at: 1)
+    #expect(meter.sample(Demo.snapshot(200), at: 101).rate == Rate())
+    #expect(meter.sample(Demo.snapshot(100), at: 102).rate == Rate())
+    #expect(meter.sample(Demo.snapshot(101), at: 102).rate == Rate())
+}
+
+@Test func emptyConnections() throws {
+    let data = Data(#"{"downloadTotal":0,"uploadTotal":0,"connections":null}"#.utf8)
+    let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+    var meter = Meter()
+    #expect(meter.sample(snapshot, at: 0).rows(.ip).isEmpty)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["SINGSCOPE_TEST_PORT"] != nil))
+func liveCore() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let port = try #require(UInt16(env["SINGSCOPE_TEST_PORT"] ?? ""))
+    let api = Controller(port: port, secret: try #require(env["SINGSCOPE_TEST_SECRET"]))
+    let before = try await api.read()
+    try await Task.sleep(for: .milliseconds(600))
+    let after = try await api.read()
+    #expect(after.downloadTotal > before.downloadTotal)
+    #expect(after.connections?.first?.ip == "127.0.0.1")
+    #expect(after.connections?.first?.chains?.contains("direct") == true)
+    await #expect(throws: URLError.self) { _ = try await Controller(port: port, secret: "invalid").read() }
+}

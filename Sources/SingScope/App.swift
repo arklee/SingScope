@@ -1,0 +1,70 @@
+import AppKit
+import SwiftUI
+import Monitor
+
+@main @MainActor final class App: NSObject, NSApplicationDelegate {
+    private let model = Model()
+    private var status: NSStatusItem!
+    private var window: NSWindow!
+
+    static func main() throws {
+        let app = NSApplication.shared
+        let delegate = App()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--preview") {
+            delegate.model.start()
+            let host = NSHostingView(rootView: Dashboard(model: delegate.model))
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = NSRect(x: 0, y: 0, width: 870, height: 640)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "docs/preview.png"))
+            return
+        }
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "打开 SingScope", action: #selector(show), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 SingScope", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        status.menu = menu
+        let edit = NSMenu()
+        for (name, key, action) in [("全选","a","selectAll:"),("复制","c","copy:"),("粘贴","v","paste:"),("剪切","x","cut:")] {
+            edit.addItem(withTitle: name, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        let mainMenu = NSMenu()
+        mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = mainMenu
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 870, height: 640),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "SingScope"
+        window.contentView = NSHostingView(rootView: Dashboard(model: model))
+        window.center()
+        model.changed = { [weak self] in self?.refresh() }
+        model.start()
+        show()
+    }
+    @objc func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+    private func refresh() {
+        guard let button = status.button else { return }
+        button.toolTip = "SingScope · " + model.label
+        let text: String
+        if let frame = model.frame {
+            let prefix = model.source == nil ? "演示 " : ""
+            text = prefix + "↓ " + bytes(frame.rate.down) + "/s\n" + prefix + "↑ " + bytes(frame.rate.up) + "/s"
+        }
+        else { text = model.failed ? "◈ 离线" : "◈ 连接中" }
+        button.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        ])
+    }
+}
