@@ -1,3 +1,4 @@
+import CoreService
 import SwiftUI
 import Monitor
 
@@ -13,11 +14,19 @@ func bytes(_ value: Double) -> String {
     @Published var points: [Rate] = []
     @Published var source: Controller?
     @Published var failed = false
+    @Published var managed: LocalProfile?
+    @Published var working = false
+    @Published var needsCleanup = false
+    @Published var message: String?
+    @Published var panel = false
     var changed: (() -> Void)?
     private var task: Task<Void, Never>?
     private var meter = Meter()
     private var tick = 100
-    var label: String { source.map { "本机 · 127.0.0.1:\($0.port)" } ?? "离线演示" }
+    var label: String {
+        if needsCleanup { return "服务异常" }
+        if let managed { return failed ? "控制器暂不可用" : "本机代理 · " + portsText(managed) }
+        return source.map { "本机 · 127.0.0.1:\($0.port)" } ?? "离线演示" }
 
     func start(_ controller: Controller? = nil) {
         task?.cancel()

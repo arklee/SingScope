@@ -6,6 +6,7 @@ import Monitor
     private let model = Model()
     private var status: NSStatusItem!
     private var window: NSWindow!
+    private let stopItem = NSMenuItem(title: "停止本机内核", action: #selector(stop), keyEquivalent: "")
 
     static func main() throws {
         let app = NSApplication.shared
@@ -30,6 +31,10 @@ import Monitor
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.addItem(withTitle: "打开 SingScope", action: #selector(show), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "内核管理…", action: #selector(manage), keyEquivalent: "").target = self
+        stopItem.target = self
+        stopItem.isHidden = true
+        menu.addItem(stopItem)
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 SingScope", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         status.menu = menu
@@ -47,8 +52,22 @@ import Monitor
         window.contentView = NSHostingView(rootView: Dashboard(model: model))
         window.center()
         model.changed = { [weak self] in self?.refresh() }
-        model.start()
+        model.perform(.restore)
         show()
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.working else { return .terminateNow }
+        Task {
+            while model.working { try? await Task.sleep(for: .milliseconds(100)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+    @objc func stop() { model.perform(.stop) }
+    @objc func manage() { show(); model.panel = true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        show()
+        return true
     }
     @objc func show() {
         NSApp.activate(ignoringOtherApps: true)
@@ -56,6 +75,7 @@ import Monitor
     }
     private func refresh() {
         guard let button = status.button else { return }
+        stopItem.isHidden = model.managed == nil && !model.needsCleanup
         button.toolTip = "SingScope · " + model.label
         let text: String
         if let frame = model.frame {

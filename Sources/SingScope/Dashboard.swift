@@ -6,9 +6,6 @@ struct Dashboard: View {
     @ObservedObject var model: Model
     @State private var dimension = Dimension.app
     @State private var query = ""
-    @State private var config = false
-    @State private var port = "9090"
-    @State private var token = ""
     @State private var expanded: String?
     private let mint = Color(red: 0.11, green: 0.81, blue: 0.72)
     private let gold = Color(red: 1, green: 0.72, blue: 0.36)
@@ -20,7 +17,7 @@ struct Dashboard: View {
                 Spacer()
                 Circle().fill(model.failed ? .red : model.source == nil ? .orange : .teal).frame(width: 7)
                 Text(model.label).foregroundStyle(.secondary)
-                Button("数据源") { config = true }
+                Button("内核管理") { model.panel = true }
             }
             overview
             HStack {
@@ -50,7 +47,7 @@ struct Dashboard: View {
                     description: Text("请检查端口、密钥和 Clash API 设置。每 4 秒自动重试。"))
             } else { Spacer(); ProgressView(); Spacer() }
             HStack {
-                Text(model.source == nil ? "模拟数据 · 未连接代理" : "只读采样 · 仅统计经过此内核的流量")
+                Text(model.managed != nil ? "本机代理 · 仅统计经过此内核的流量" : model.source == nil ? "模拟数据 · 未连接代理" : "只读采样 · 仅统计经过此内核的流量")
                 Spacer()
                 Text("按总速率排序 · 点按查看连接")
             }.font(.caption).foregroundStyle(.secondary)
@@ -58,25 +55,7 @@ struct Dashboard: View {
         .padding(20).frame(minWidth: 720, minHeight: 540)
         .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: dimension) { expanded = nil }
-        .sheet(isPresented: $config, onDismiss: { token = "" }) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("本机 sing-box").font(.title2.bold())
-                Text("只读取 127.0.0.1 的 Clash API。密钥仅在本次会话中使用。")
-                TextField("控制器端口", text: $port)
-                SecureField("API 密钥", text: $token)
-                HStack {
-                    Button("离线演示") { model.start(); config = false }
-                    Spacer()
-                    Button("取消") { config = false }.keyboardShortcut(.cancelAction)
-                    Button("连接") {
-                        if let p = UInt16(port), p > 0 {
-                            model.start(Controller(port: p, secret: token))
-                            config = false
-                        }
-                    }.disabled((UInt16(port) ?? 0) == 0).keyboardShortcut(.defaultAction)
-                }
-            }.padding(24).frame(width: 420)
-        }
+        .sheet(isPresented: $model.panel) { ServicePanel(model: model) }
     }
 
     private func metric(_ title: String, _ value: String, _ color: Color) -> some View {
