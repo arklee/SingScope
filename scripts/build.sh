@@ -13,12 +13,14 @@ cp "$(swift build -c release --show-bin-path)/SingScope" "$app/Contents/MacOS/"
 cp .build/sing-box "$app/Contents/Helpers/"
 cp "${SINGBOX_SOURCE:-../sing-box}/LICENSE" "$app/Contents/Resources/sing-box-LICENSE"
 cp Info.plist "$app/Contents/"
-codesign --force --sign - "$app/Contents/Helpers/sing-box"
-codesign --force --sign - "$app"
+codesign --force --options runtime --sign - "$app/Contents/Helpers/sing-box"
+codesign --force --options runtime --sign - "$app"
 codesign --verify --deep --strict "$app"
+scripts/package-tunnel.sh "$app" "$stage"
 if [[ -e dist/SingScope.app ]]; then mv dist/SingScope.app "$stage/previous.app"; fi
 if ! mv "$app" dist/; then
     if [[ -e "$stage/previous.app" ]]; then mv "$stage/previous.app" dist/SingScope.app; fi
     exit 1
 fi
+mv "$stage/"*.pkg dist/
 echo "$PWD/dist/SingScope.app"

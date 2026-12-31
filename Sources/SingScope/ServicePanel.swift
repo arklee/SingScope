@@ -6,7 +6,7 @@ extension Model {
     enum Operation { case restore, edit, check, apply, stop, log }
 
     func perform(_ operation: Operation) {
-        guard !working else { return }
+        guard !working, !tunnel else { return }
         working = true
         message = nil
         let service = CoreService.shared
@@ -18,7 +18,12 @@ extension Model {
             do {
                 switch operation {
                 case .restore:
-                    if let profile = try await service.current() { attach(profile) } else { start() }
+                    if let profile = try await service.current() {
+                        attach(profile)
+                    } else {
+                        start()
+                        try await syncTunnel()
+                    }
                 case .edit:
                     let file = try await service.editableFile()
                     NSWorkspace.shared.activateFileViewerSelecting([file])
@@ -74,6 +79,7 @@ struct ServicePanel: View {
     @State private var token = ""
     @State private var port = "9090"
     @State private var external = false
+    @State private var showTunnel = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -83,38 +89,47 @@ struct ServicePanel: View {
                 if model.working { ProgressView().controlSize(.small) }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("本机代理").font(.headline)
-                        Spacer()
-                        if let p = model.managed {
-                            Text(model.failed ? "控制器暂不可用" : "127.0.0.1 · " + model.portsText(p))
-                                .foregroundStyle(model.failed ? Color.orange : Color.teal)
-                        } else {
-                            Text(model.needsCleanup ? "服务异常" : "未启动").foregroundStyle(.secondary)
+            Picker("模式", selection: $showTunnel) {
+                Text("本机代理").tag(false)
+                Text("原生 TUN").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).disabled(model.tunnel)
+                .onChange(of: showTunnel) { model.message = nil }
+            if showTunnel || model.tunnel {
+                TunnelPanel(model: model)
+            } else {
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("本机代理").font(.headline)
+                            Spacer()
+                            if let p = model.managed {
+                                Text(model.failed ? "控制器暂不可用" : "127.0.0.1 · " + model.portsText(p))
+                                    .foregroundStyle(model.failed ? Color.orange : Color.teal)
+                            } else {
+                                Text(model.needsCleanup ? "服务异常" : "未启动").foregroundStyle(.secondary)
+                            }
                         }
-                    }
-                    Text("初始配置仅在本机 17890 端口提供 HTTP 和 SOCKS 直连。可编辑 config.json 添加自己的节点。不会更改系统代理或启用 TUN。")
-                    Text("退出 SingScope 后内核继续运行，注销时结束。重新打开会自动接管。")
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Button("显示配置") { model.perform(.edit) }
-                        Button("检查配置") { model.perform(.check) }
-                        Button("日志") { model.perform(.log) }
-                        Spacer()
-                        if model.managed != nil || model.needsCleanup {
-                            Button("停止") { model.perform(.stop) }
+                        Text("初始配置仅在本机 17890 端口提供 HTTP 和 SOCKS 直连。可编辑 config.json 添加自己的节点。不会更改系统代理或启用 TUN。")
+                        Text("退出 SingScope 后内核继续运行，注销时结束。重新打开会自动接管。")
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("显示配置") { model.perform(.edit) }
+                            Button("检查配置") { model.perform(.check) }
+                            Button("日志") { model.perform(.log) }
+                            Spacer()
+                            if model.managed != nil || model.needsCleanup {
+                                Button("停止") { model.perform(.stop) }
+                            }
+                            Button(model.managed == nil ? "启动内核" : "应用并重启") { model.perform(.apply) }
+                                .buttonStyle(.borderedProminent)
                         }
-                        Button(model.managed == nil ? "启动内核" : "应用并重启") { model.perform(.apply) }
-                            .buttonStyle(.borderedProminent)
-                    }
-                }.padding(8)
+                    }.padding(8)
+                }
             }
             if let message = model.message {
                 Text(message).font(.callout).textSelection(.enabled).lineLimit(6)
             }
-            if model.managed == nil && !model.needsCleanup {
+            if !showTunnel && !model.tunnel && model.managed == nil && !model.needsCleanup {
                 DisclosureGroup("只读连接其他本机内核", isExpanded: $external) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("仅连接 127.0.0.1 的 Clash API，密钥仅本次使用。")
@@ -136,6 +151,6 @@ struct ServicePanel: View {
                     }.padding(.top, 8)
                 }
             }
-        }.padding(22).frame(width: 510).disabled(model.working)
+        }.onAppear { showTunnel = model.tunnel }.padding(22).frame(width: 510).disabled(model.working)
     }
 }

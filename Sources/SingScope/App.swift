@@ -1,3 +1,4 @@
+import TunnelKit
 import AppKit
 import SwiftUI
 import Monitor
@@ -9,10 +10,23 @@ import Monitor
     private let stopItem = NSMenuItem(title: "停止本机内核", action: #selector(stop), keyEquivalent: "")
 
     static func main() throws {
+        signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         let delegate = App()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--preview-tun") {
+            delegate.model.blockers = try TunnelGuard.inspect()
+            let host = NSHostingView(rootView: TunnelPanel(model: delegate.model).padding(20)
+                .frame(width: 510).background(Color(nsColor: .windowBackgroundColor)))
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = host.bitmapImageRepForCachingDisplay(in:host.bounds)!
+            host.cacheDisplay(in:host.bounds,to:bitmap)
+            try bitmap.representation(using:.png,properties:[:])!.write(to: URL(fileURLWithPath: ".build/tun.png"))
+            return
+        }
         if CommandLine.arguments.contains("--preview") {
             delegate.model.start()
             let host = NSHostingView(rootView: Dashboard(model: delegate.model))
@@ -63,7 +77,7 @@ import Monitor
         }
         return .terminateLater
     }
-    @objc func stop() { model.perform(.stop) }
+    @objc func stop() { if model.tunnel { model.operate(.disconnect) } else { model.perform(.stop) } }
     @objc func manage() { show(); model.panel = true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
@@ -75,7 +89,8 @@ import Monitor
     }
     private func refresh() {
         guard let button = status.button else { return }
-        stopItem.isHidden = model.managed == nil && !model.needsCleanup
+        stopItem.title = model.tunnel ? "停止 TUN" : "停止本机内核"
+        stopItem.isHidden = !model.tunnel && model.managed == nil && !model.needsCleanup
         button.toolTip = "SingScope · " + model.label
         let text: String
         if let frame = model.frame {

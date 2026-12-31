@@ -1,10 +1,14 @@
 # SingScope
 
-macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.2.0 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控。当前没有 TUN 或系统代理接管功能。
+macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.3.0 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控，新增可选的原生 TUN 开发版。
 
 ![演示](docs/preview.png)
 
-## 使用
+## 原生 TUN
+
+参见 [TUN 配置、权限及验收说明](docs/TUN.md)。仅编译应用不会安装特权服务。Surge 运行或存在隧道冲突时，应用和服务端都会拦截启动。实际系统服务安装和接管尚未验证。
+
+## 本机代理
 
 打开 `dist/SingScope.app`，点击「内核管理」。首次打开显示离线演示，模拟数据有明确标记。菜单栏可重新打开窗口。
 
@@ -45,12 +49,15 @@ dist/SingScope.app/Contents/MacOS/SingScope --preview
 export SINGBOX_BIN="$PWD/dist/SingScope.app/Contents/Helpers/sing-box"
 SINGSCOPE_AGENT_TEST="$SINGBOX_BIN" swift test
 python3 scripts/integration.py
+# 仅检查 TUN 配置和匿名 XPC，不安装服务、不启动 TUN
+SINGSCOPE_CHECK="$SINGBOX_BIN" swift test --filter TunnelKitTests
+python3 scripts/audit-tunnel.py
 ```
 
 服务测试使用随机标签和临时目录，验证接管、无效配置、端口冲突、失败回滚、密钥更新与停止。流量测试在回环地址建立独立 SOCKS 连接，验证真实采样及错误密钥拒绝。两者均无需 sudo。
 
 ## 后续计划
 
-- M2 单独实现受限的特权服务与 XPC，接入直接 utun。用户级服务接受的配置不可直接提权运行。检查隧道冲突，验证异常退出时仅撤销自身路由和 DNS 修改。
+- M2 在独立环境验证特权安装、系统 XPC 授权、双栈接管、进程归属、异常清理与卸载。
 - M3 验证睡眠唤醒、Wi-Fi 切换与离线恢复。等待物理链路稳定，分别检测 DNS、直连和代理，连续失败时按退避策略恢复。
 - M4 评估原生 SubscribeConnections 事件流、短连接覆盖和后台开销，增加历史回放。
