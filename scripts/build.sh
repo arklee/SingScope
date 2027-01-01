@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c release
+# Pass the SDK to clang during linking too. Otherwise Swift Build can record
+# the deployment target as the SDK, opting AppKit into legacy control styles.
+swift build -c release -Xswiftc -Xclang-linker -Xswiftc "-isysroot$(xcrun --sdk macosx --show-sdk-path)"
 for src in scripts/core.sh scripts/monitor-overlay.py packaging/monitor/*.go; do
     if [[ ! -x .build/sing-box || "$src" -nt .build/sing-box ]]; then scripts/core.sh; break; fi
 done

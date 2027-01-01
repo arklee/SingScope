@@ -318,9 +318,14 @@ public enum Demo {
             let t = Double(tick)
             let offset = Double(i)
             let bytes = Double(spec.2) * (t + 2.8 * sin(t / 4 + offset) + 0.18 * sin(t * 1.5 + offset))
+            let directory = switch spec.0 {
+            case "Terminal": "/System/Applications/Utilities"
+            case "Music", "Mail": "/System/Applications"
+            default: "/Applications"
+            }
             let info = Flow.Metadata(
                 host: spec.1, destinationIP: "192.0.2.\(i+1)", destinationPort: "443",
-                processPath: "/Applications/\(spec.0).app/Contents/MacOS/\(spec.0)", network: "tcp")
+                processPath: "\(directory)/\(spec.0).app/Contents/MacOS/\(spec.0)", network: "tcp")
             return Flow(
                 id: String(i), metadata: info, download: Int64(bytes), upload: Int64(bytes / Double(5 + i)),
                 chains: [i % 3 == 1 ? "direct" : "proxy"], rule: "示例规则")
@@ -335,7 +340,7 @@ public enum Demo {
             } : []
         var totals: [String: [Int64]] = [:]
         if withHistory {
-            totals["/Applications/Notes.app/Contents/MacOS/Notes"] = [12_000_000, 73000]
+            totals["/System/Applications/Notes.app/Contents/MacOS/Notes"] = [12_000_000, 73000]
             for record in records {
                 let path = record.flow.metadata.processPath ?? ""
                 totals[path, default: [0, 0]][0] += record.flow.download

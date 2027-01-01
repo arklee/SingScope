@@ -1,12 +1,11 @@
 import AppKit
 import Monitor
-import SwiftUI
 import TunnelKit
 
 @main @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let model = Model()
     private var status: NSStatusItem!
-    private var window: NSWindow!
+    private var windowController: MainWindowController!
 
     private var launching = true
     private let restoreItem = NSMenuItem()
@@ -46,29 +45,31 @@ import TunnelKit
             return
         }
 
-        let previews: [(String, PreviewPreset, NSAppearance.Name, String)] = [
-            ("--preview", .running, .aqua, "preview"),
-            ("--preview-detail", .running, .aqua, "detail"),
-            ("--preview-recent", .running, .aqua, "recent"),
-            ("--preview-totals", .running, .aqua, "totals"),
-            ("--preview-dark", .running, .darkAqua, "preview-dark"),
-            ("--preview-idle", .idle, .aqua, "idle"),
-            ("--preview-settings", .settings, .aqua, "settings"),
-            ("--preview-empty", .empty, .aqua, "empty"),
+        let previews: [(String, PreviewPreset, String)] = [
+            ("--preview", .running, "preview"),
+            ("--preview-detail", .running, "detail"),
+            ("--preview-recent", .running, "recent"),
+            ("--preview-totals", .running, "totals"),
+            ("--preview-idle", .idle, "idle"),
+            ("--preview-config", .config, "config"),
+            ("--preview-settings", .settings, "settings"),
+            ("--preview-install", .install, "install"),
+            ("--preview-logs", .logs, "logs"),
+            ("--preview-empty", .empty, "empty"),
+            ("--preview-dark", .running, "preview-dark"),
         ]
-        for (flag, preset, appearance, file) in previews where CommandLine.arguments.contains(flag) {
+        for (flag, preset, file) in previews where CommandLine.arguments.contains(flag) {
             let model = delegate.model
             model.preview(preset)
-            let host = NSHostingView(rootView: Dashboard(model: model))
-            host.appearance = NSAppearance(named: appearance)
+            let controller = MainWindowController(model: model, autosaveFrame: false)
+            controller.uiState.applyPreviewFlags(CommandLine.arguments)
             let compact = CommandLine.arguments.contains("--compact")
-            host.frame = NSRect(x: 0, y: 0, width: compact ? 780 : 900, height: compact ? 500 : 600)
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date.now.addingTimeInterval(0.35))
-            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(
-                to: URL(fileURLWithPath: ".build/" + file + ".png"))
+            let size = NSSize(width: compact ? 860 : 1060, height: compact ? 560 : 680)
+            let previewAppearance: NSAppearance.Name = CommandLine.arguments.contains("--preview-dark") ? .darkAqua : .aqua
+            guard let png = controller.renderPreviewImage(appearance: previewAppearance, size: size) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try png.write(to: URL(fileURLWithPath: ".build/" + file + ".png"))
             return
         }
 
@@ -218,17 +219,8 @@ import TunnelKit
 
         status.menu = menu
 
-        let controller = NSHostingController(rootView: Dashboard(model: model))
-        window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.toolbarStyle = .unified
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.title = "SingScope"
-        window.setContentSize(NSSize(width: 900, height: 600))
-        window.minSize = NSSize(width: 780, height: 500)
-        window.center()
-        window.setFrameAutosaveName("SingScope.Main")
+        windowController = MainWindowController(model: model)
+        windowController.window?.delegate = self
 
         model.changed = { [weak self] in self?.refreshUI() }
         model.reveal = { [weak self] in self?.show() }
@@ -247,7 +239,7 @@ import TunnelKit
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if !launching, window != nil { Task { await model.refresh() } }
+        if !launching, windowController != nil { Task { await model.refresh() } }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -299,7 +291,7 @@ import TunnelKit
     @objc func search() {
         model.selectedTab = .traffic
         show()
-        model.searchRequest += 1
+        windowController.focusSearch()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()
@@ -307,6 +299,7 @@ import TunnelKit
     }
     @objc func show() {
         NSApp.activate(ignoringOtherApps: true)
+        guard let window = windowController.window else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         model.visible = true

@@ -1,6 +1,6 @@
 import AppKit
+import Combine
 import Monitor
-import SwiftUI
 import TunnelKit
 import UniformTypeIdentifiers
 
@@ -33,20 +33,31 @@ enum CorePhase: Equatable {
     }
 }
 
-enum MainTab: String, CaseIterable, Identifiable {
+enum MainTab {
     case traffic
+    case config
+    case logs
     case settings
-    var id: String { rawValue }
     var title: String {
         switch self {
-        case .traffic: "流量"
+        case .traffic: "实时流量"
+        case .config: "配置管理"
+        case .logs: "内核日志"
         case .settings: "设置"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .traffic: "waveform.path.ecg"
+        case .config: "doc.text"
+        case .logs: "terminal"
+        case .settings: "gearshape"
         }
     }
 }
 
 enum PreviewPreset {
-    case running, idle, settings, empty
+    case running, idle, config, settings, install, logs, empty
 }
 
 @MainActor final class Model: ObservableObject {
@@ -70,7 +81,6 @@ enum PreviewPreset {
             changed?()
         }
     }
-    @Published var showWebPanels = false
     @Published var selectedTab: MainTab = .traffic
     @Published var phase = CorePhase.loading { didSet { changed?() } }
     private var isPreview = false
@@ -118,7 +128,7 @@ enum PreviewPreset {
     @Published var message: String?
     @Published var error: String? { didSet { changed?() } }
     @Published var logs: String?
-    @Published var searchRequest = 0
+    @Published private(set) var loadingLogs = false
 
     var helperReady: Bool { helperStatus == .ready }
     var changed: (() -> Void)?
@@ -671,8 +681,7 @@ enum PreviewPreset {
 
     func openLocalDashboard() {
         guard let active = activeDashboard, installedDashboards.contains(active) else {
-            selectedTab = .settings
-            showWebPanels = true
+            selectedTab = .config
             message = "请先在「本地 Web 面板」中下载一个面板（Zashboard / Metacubexd / Yacd）"
             reveal?()
             return
@@ -709,8 +718,12 @@ enum PreviewPreset {
     }
 
     func showLogs() {
+        selectedTab = .logs
         reveal?()
+        guard !loadingLogs else { return }
+        loadingLogs = true
         Task {
+            defer { loadingLogs = false }
             do {
                 let text: String
                 if runningWithTUN || (phase != .running && helperStatusProvider() == .ready) {
@@ -718,7 +731,7 @@ enum PreviewPreset {
                 } else {
                     text = await localCore.recentLog()
                 }
-                logs = text.isEmpty ? "暂无内核输出" : text
+                logs = text
             } catch { fail(error.localizedDescription) }
         }
     }
@@ -893,50 +906,26 @@ enum PreviewPreset {
         installedDashboards = [.zashboard]
         activeDashboard = .zashboard
         hasExternalUI = true
-        switch preset {
-        case .running:
-            selectedTab = .traffic
-            hasConfig = true
-            canRestore = true
-            helperStatus = .ready
-            tunEnabled = true
-            runningWithTUN = true
-            systemProxyEnabled = true
-            activeSystemProxyService = "Wi-Fi"
-            activeMixedPort = 7890
-            phase = .running
+        hasConfig = preset != .empty
+        canRestore = hasConfig
+        helperStatus = preset == .empty || preset == .install ? .notInstalled : .ready
+        systemProxyEnabled = true
+        tunEnabled = preset == .running
+        runningWithTUN = tunEnabled
+        activeSystemProxyService = runningWithTUN ? "Wi-Fi" : nil
+        activeMixedPort = 7890
+        selectedTab = switch preset {
+        case .config: .config
+        case .settings, .install: .settings
+        case .logs: .logs
+        case .running, .idle, .empty: .traffic
+        }
+        phase = preset == .running ? .running : hasConfig ? .ready : .missing
+        if preset == .logs { logs = "INFO  sing-box started\nINFO  inbound connection to video.example:443" }
+        if preset == .running {
             networkStatus = "网卡、路由和控制器正常 · DNS 接管"
             controllerSecret = "preview"
             for tick in 100...160 { accept(Demo.snapshot(tick, withHistory: true), time: Double(tick)) }
-        case .idle:
-            selectedTab = .traffic
-            hasConfig = true
-            canRestore = true
-            helperStatus = .ready
-            tunEnabled = false
-            runningWithTUN = false
-            systemProxyEnabled = true
-            activeMixedPort = 7890
-            phase = .ready
-        case .settings:
-            selectedTab = .settings
-            hasConfig = true
-            canRestore = true
-            helperStatus = .ready
-            tunEnabled = false
-            runningWithTUN = false
-            systemProxyEnabled = true
-            activeMixedPort = 7890
-            phase = .ready
-        case .empty:
-            selectedTab = .traffic
-            hasConfig = false
-            canRestore = false
-            helperStatus = .notInstalled
-            tunEnabled = false
-            runningWithTUN = false
-            systemProxyEnabled = true
-            phase = .missing
         }
     }
 }
