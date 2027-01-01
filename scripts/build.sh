@@ -21,6 +21,9 @@ chmod 755 "$app/Contents/Resources/helper-ctl.sh" "$app/Contents/Helpers/TunnelD
 while IFS= read -r rpath; do
     [[ "$rpath" == /usr/lib/swift ]] || install_name_tool -delete_rpath "$rpath" "$app/Contents/Helpers/TunnelDaemon"
 done < <(otool -l "$app/Contents/Helpers/TunnelDaemon" | awk '/cmd LC_RPATH/{getline;getline;print $2}')
+mkdir "$stage/SingScope.iconset"
+swift scripts/icon.swift "$stage/SingScope.iconset"
+iconutil -c icns "$stage/SingScope.iconset" -o "$app/Contents/Resources/SingScope.icns"
 cp Info.plist "$app/Contents/"
 codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$app/Contents/Helpers/sing-box"
 codesign --force --options runtime --identifier "local.arkli.SingScope.tunnel" --sign "${SIGN_IDENTITY:--}" "$app/Contents/Helpers/TunnelDaemon"
