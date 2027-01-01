@@ -81,10 +81,11 @@ public enum TunnelProfile {
         let kind = all.first(where: { $0["tag"] as? String == final })?["type"] as? String ?? "auto"
         let dns = root["dns"] as? Object
         if route["find_process"] == nil { route["find_process"] = true }
+        // Leave route_address unset. sing-tun's Darwin implementation avoids
+        // zero-based prefixes so interface-bound sockets can use the real default.
         let tun: Object = [
             "type": "tun", "tag": "tun-in", "address": [address + "/30", address6 + "/126"],
             "mtu": 1400, "auto_route": true, "dns_mode": "disabled",
-            "route_address": ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"],
         ]
         if route["auto_detect_interface"] == nil && route["default_interface"] == nil {
             route["auto_detect_interface"] = true

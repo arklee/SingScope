@@ -46,6 +46,6 @@ cat > "$plist" <<PLIST
 PLIST
 plutil -lint "$plist"
 pkgbuild --root "$root" --ownership recommended --install-location "/Library/PrivilegedHelperTools/$label" --scripts packaging/install \
-    --identifier "$label" --version 0.7.0 "$out/SingScope-Tunnel.pkg"
+    --identifier "$label" --version 0.7.1 "$out/SingScope-Tunnel.pkg"
 pkgbuild --nopayload --scripts packaging/remove --identifier "$label.remove" \
-    --version 0.7.0 "$out/Remove-SingScope-Tunnel.pkg"
+    --version 0.7.1 "$out/Remove-SingScope-Tunnel.pkg"

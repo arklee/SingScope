@@ -52,7 +52,7 @@ private let ethernet = "en1/gateway-b/lease-b"
     #expect(plan.observe(now: 3, path: nil, wake: true, conflict: "路由冲突") == .stop)
     #expect(plan.observe(now: 90, path: wifi, wake: false, conflict: nil) == .stop)
     #expect(plan.assess(.exited, now: 120) == .wait)
-    let own = "default 192.0.2.1 UGScg en0\n0/1 link#32 UScg utun8"
+    let own = "default 192.0.2.1 UGScg en0\n64/2 link#32 UScg utun8"
     let lost = TunnelGuard.analyze(routes: own, own: "utun8")
     #expect(lost.conflicts.isEmpty && lost.hasDefault && lost.missingRoutes)
     let other = TunnelGuard.analyze(

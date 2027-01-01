@@ -2,15 +2,26 @@ import Darwin
 import Foundation
 
 public enum TunnelGuard {
-    static func splitRoute(_ destination: String) -> Int? {
-        switch destination {
-        case "0/1", "0.0/1", "0.0.0.0/1": return 0
-        case "128.0/1", "128/1", "128.0.0.0/1": return 1
-        case "::/1": return 2
-        case "8000::/1": return 3
-        default: return nil
+    // Observe the Darwin auto_route ranges from sing-tun/tun_rules.go.
+    // netstat -rn abbreviates IPv4 prefixes, including "1" for 1.0.0.0/8.
+    private static let darwinRoutes: [String: String] = {
+        var aliases: [String: String] = [:]
+        for bit in 0..<8 {
+            let first = 1 << bit
+            let length = 8 - bit
+            let v4 = "\(first).0.0.0/\(length)"
+            for suffix in ["", ".0", ".0.0", ".0.0.0"] {
+                aliases["\(first)\(suffix)/\(length)"] = v4
+            }
+            let v6 = String(first << 8, radix: 16) + "::/\(length)"
+            aliases[v6] = v6
         }
-    }
+        aliases["1"] = "1.0.0.0/8"
+        return aliases
+    }()
+    private static let ipv4 = Set(darwinRoutes.values.filter { !$0.contains(":") })
+    private static let ipv6 = Set(darwinRoutes.values.filter { $0.contains(":") })
+    private static let zeroBased: Set<String> = ["0/1", "0.0/1", "0.0.0.0/1", "::/1"]
 
     public struct Inspection: Sendable {
         public let conflicts: [String]
@@ -26,16 +37,20 @@ public enum TunnelGuard {
         var needsIPv6 = false
         var hasDefault = false
         var detected = Set<String>()
-        var owned = Set<Int>()
+        var owned = Set<String>()
         for line in routes.split(separator: "\n") {
             let parts = line.split(whereSeparator: { $0.isWhitespace })
             guard parts.count >= 4, !parts[2].contains("I") else { continue }
             let name = String(parts[3])
             let dest = String(parts[0])
-            let split = splitRoute(dest)
+            let split = darwinRoutes[dest]
             if dest == "default", !["lo", "utun", "ppp", "ipsec", "tun"].contains(where: name.hasPrefix) {
                 hasDefault = true
                 if parts[1].contains(":") { needsIPv6 = true }
+            }
+            if zeroBased.contains(dest) {
+                detected.insert(name)
+                continue
             }
             if name == own {
                 if let split { owned.insert(split) }
@@ -55,7 +70,8 @@ public enum TunnelGuard {
         if !detected.isEmpty { result.append("已有隧道路由或地址冲突：" + detected.sorted().joined(separator: "、")) }
         return Inspection(
             conflicts: result,
-            missingRoutes: own != nil && !owned.isSuperset(of: needsIPv6 ? [0, 1, 2, 3] : [0, 1]),
+            missingRoutes: own != nil
+                && (!ipv4.isSubset(of: owned) || (needsIPv6 && !ipv6.isSubset(of: owned))),
             hasDefault: hasDefault)
     }
 

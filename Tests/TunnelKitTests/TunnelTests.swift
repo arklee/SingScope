@@ -12,6 +12,7 @@ private typealias Object = [String: Any]
     let tun = try #require((root["inbounds"] as? [Object])?.first)
     #expect(tun["type"] as? String == "tun")
     #expect(tun["auto_route"] as? Bool == true)
+    #expect(tun["route_address"] == nil)
     #expect(tun["dns_mode"] as? String == "disabled")
     #expect((root["route"] as? Object)?["auto_detect_interface"] as? Bool == true)
     let api = (root["experimental"] as? Object)?["clash_api"] as? Object
@@ -41,14 +42,37 @@ private typealias Object = [String: Any]
 @Test func physicalRoutesDetermineRequiredFamilies() {
     let base = "default 192.0.2.1 UGScg en0\ndefault fe80::1 UGcIg utun0\n10/8 link#12 USc utun7"
     #expect(TunnelGuard.analyze(routes: base).conflicts.isEmpty)
-    let ipv4 = base + "\n0/1 link#25 UScg utun6\n128.0/1 link#25 USc utun6"
+    func rows(_ prefixes: [String]) -> String {
+        prefixes.map { "\n\($0) link#25 USc utun6" }.joined()
+    }
+    let v4 = ["1", "2/7", "4/6", "8/5", "16/4", "32/3", "64/2", "128.0/1"]
+    let v6 = ["100::/8", "200::/7", "400::/6", "800::/5", "1000::/4", "2000::/3", "4000::/2", "8000::/1"]
+    let ipv4 = base + rows(v4)
     #expect(!TunnelGuard.analyze(routes: ipv4).conflicts.isEmpty)
     #expect(!TunnelGuard.analyze(routes: ipv4, own: "utun6").missingRoutes)
     let dual = ipv4 + "\ndefault fe80::1%en0 UGcg en0"
     #expect(TunnelGuard.analyze(routes: dual, own: "utun6").missingRoutes)
-    let both = dual + "\n::/1 link#25 USc utun6\n8000::/1 link#25 USc utun6"
+    let both = dual + rows(v6)
     #expect(!TunnelGuard.analyze(routes: both, own: "utun6").missingRoutes)
     #expect(!TunnelGuard.analyze(routes: both + "\n::/1 link#3 USc utun7", own: "utun6").conflicts.isEmpty)
+    for prefix in v4 + v6 {
+        let incomplete = both.replacingOccurrences(of: rows([prefix]), with: "")
+        #expect(TunnelGuard.analyze(routes: incomplete, own: "utun6").missingRoutes)
+    }
+    let full =
+        base
+        + rows([
+            "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+            "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1",
+        ])
+    #expect(!TunnelGuard.analyze(routes: full, own: "utun6").missingRoutes)
+}
+
+@Test func zeroBasedSplitIsNotAHealthyDarwinTunnel() {
+    let old =
+        "default 192.0.2.1 UGScg en0\n0/1 link#25 UScg utun6\n128.0/1 link#25 USc utun6\n::/1 link#25 USc utun6\n8000::/1 link#25 USc utun6"
+    #expect(!TunnelGuard.analyze(routes: old).conflicts.isEmpty)
+    #expect(TunnelGuard.analyze(routes: old, own: "utun6").missingRoutes)
 }
 
 private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {

@@ -1,6 +1,6 @@
 # SingScope
 
-macOS 14+ 菜单栏工具，管理内置的 sing-box CLI 和原生 TUN。0.7.0 是本地开发版，真实隧道接管、DNS 和唤醒还需在可切换网络的 Mac 上验收。
+macOS 14+ 菜单栏工具，管理内置的 sing-box CLI 和原生 TUN。0.7.1 是本地开发版，真实隧道接管、DNS 和唤醒还需在可切换网络的 Mac 上验收。
 
 ![监控窗口，使用模拟数据](docs/preview.png)
 
