@@ -11,6 +11,7 @@ public struct LocalProfile: Sendable {
     public let controller: Controller
     public let ports: [UInt16]
     let data: Data
+    public let isTrial: Bool
 
     public static func example(port: UInt16 = 17890) -> Data {
         Data(
@@ -45,6 +46,7 @@ public struct LocalProfile: Sendable {
         guard root["services"] == nil, root["endpoints"] == nil else {
             throw ServiceError("本机模式暂不支持 services 和 endpoints。")
         }
+        isTrial = inputs.count == 1 && inputs[0]["tag"] as? String == "_singscope_trial"
         var listeners: [UInt16] = []
         for input in inputs {
             try requireCanonical(input, ["type", "listen", "listen_port", "set_system_proxy"])

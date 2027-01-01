@@ -4,7 +4,7 @@ import Foundation
 struct Recovery {
     enum Health: String, Sendable {
         case local = "网卡、路由和控制器正常"
-        case receiving = "已有连接正在接收数据"
+        case receiving = "默认出站正在接收数据"
         case online = "默认出站可达"
         case dns = "DNS 解析失败"
         case upstream = "直连和默认出站均不可达"
@@ -86,7 +86,7 @@ struct Recovery {
             if previous != nil {
                 lastAction = "检查已恢复正常"
             } else if health == .receiving {
-                lastAction = "流量正常，保留现有连接"
+                lastAction = "默认出站有流量，保留现有连接"
             } else if health == .online {
                 lastAction = "默认出站检查通过"
             }

@@ -76,7 +76,7 @@ private actor Engine {
             report = "隧道已启动"
             event(prepared.probe == nil ? "本地健康检查" : "已启用出站探测")
             watch = Task { [weak self] in
-                await self?.monitor(config: prepared.config, probe: prepared.probe, api: api)
+                await self?.monitor(prepared, api: api)
             }
             reply(token, "")
         } catch {
@@ -113,7 +113,8 @@ private actor Engine {
         throw TunnelError("TUN 或控制器未就绪，已撤销本次启动。")
     }
 
-    private func monitor(config: Data, probe: TunnelProfile.Probe?, api: Controller) async {
+    private func monitor(_ profile: TunnelProfile.Prepared, api: Controller) async {
+        let probe = profile.probe
         let link = LinkMonitor()
         var sleep = SleepDetector()
         var policy = Recovery(initialPath: link.fingerprint())
@@ -154,7 +155,7 @@ private actor Engine {
                 health = .controller
             } else if external, let probe {
                 health = await probe.check(api)
-            } else if probe == nil, policy.stale, await api.receivingTraffic() {
+            } else if probe == nil, policy.stale, await api.receivingTraffic(on: profile.final) {
                 health = .receiving
             } else {
                 health = .local
@@ -185,7 +186,7 @@ private actor Engine {
                     await terminateChild()
                     do {
                         guard path == link.fingerprint() else { throw TunnelError("网络正在变化") }
-                        try await launch(config, api: api)
+                        try await launch(profile.config, api: api)
                         policy.restartResult(success: true)
                     } catch {
                         await terminateChild()

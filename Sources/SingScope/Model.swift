@@ -1,15 +1,21 @@
 import CoreService
-import SwiftUI
 import Monitor
+import SwiftUI
 
 func bytes(_ value: Double) -> String {
     let units = ["B", "KB", "MB", "GB", "TB"]
-    var amount = value, i = 0
-    while amount >= 1000 && i < units.count - 1 { amount /= 1000; i += 1 }
+    var amount = value
+    var i = 0
+    while amount >= 1000 && i < units.count - 1 {
+        amount /= 1000
+        i += 1
+    }
     return String(format: amount >= 100 || i == 0 ? "%.0f " : "%.2f ", amount) + units[i]
 }
 
 @MainActor final class Model: ObservableObject {
+    @Published var demoMode = false
+    @Published var showTunnel = false
     @Published var frame: Frame?
     @Published var points: [Rate] = []
     @Published var source: Controller?
@@ -27,13 +33,18 @@ func bytes(_ value: Double) -> String {
     private var task: Task<Void, Never>?
     private var meter = Meter()
     private var tick = 100
+    var trial: Bool { managed?.isTrial == true }
     var label: String {
         if tunnel { return failed ? "TUN · 正在检查连接" : "原生 TUN" }
         if needsCleanup { return "服务异常" }
-        if let managed { return failed ? "控制器暂不可用" : "本机代理 · " + portsText(managed) }
-        return source.map { "本机 · 127.0.0.1:\($0.port)" } ?? "离线演示" }
+        if let managed {
+            return failed ? "控制器暂不可用" : (managed.isTrial ? "本机试用 · " : "本机代理 · ") + portsText(managed)
+        }
+        return source.map { "本机 · 127.0.0.1:\($0.port)" } ?? (demoMode ? "离线演示" : "未连接")
+    }
 
-    func start(_ controller: Controller? = nil) {
+    func start(_ controller: Controller? = nil, simulate: Bool = false) {
+        demoMode = simulate
         task?.cancel()
         source = controller
         meter = Meter()
@@ -41,6 +52,10 @@ func bytes(_ value: Double) -> String {
         frame = nil
         points = []
         if controller == nil {
+            guard simulate else {
+                changed?()
+                return
+            }
             for _ in 0...60 { demo() }
         }
         changed?()
@@ -56,11 +71,12 @@ func bytes(_ value: Double) -> String {
                         guard !Task.isCancelled else { return }
                         failed = true
                         meter = Meter()
-                        points = []
                         frame = nil
                         if tunnel && !working { operate(.refresh) }
                     }
-                } else { demo() }
+                } else {
+                    demo()
+                }
                 changed?()
                 try? await Task.sleep(for: .seconds(failed ? 4 : 1))
             }

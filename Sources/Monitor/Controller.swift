@@ -10,7 +10,7 @@ private final class LocalOnly: NSObject, URLSessionTaskDelegate {
     }
 }
 
-public struct Controller: Sendable {
+public struct Controller: Sendable, Equatable {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -39,11 +39,11 @@ public struct Controller: Sendable {
 
     // A flow that is still receiving data should survive a spurious change
     // notification. Only take these full snapshots after a wake or path event.
-    public func receivingTraffic() async -> Bool {
+    public func receivingTraffic(on outbound: String) async -> Bool {
         guard let before = try? await read() else { return false }
         do { try await Task.sleep(for: .seconds(1)) } catch { return false }
         guard let after = try? await read() else { return false }
-        return after.downloadTotal > before.downloadTotal
+        return after.receivedData(since: before, on: outbound)
     }
 
     /// Only the daemon calls this on its own authenticated controller.

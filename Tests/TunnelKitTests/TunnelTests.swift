@@ -51,7 +51,9 @@ private typealias Object = [String: Any]
         !TunnelGuard.blockers(
             surge: false, proxy: false, routes: both + "\n64/2 link#55 USc utun7", own: "utun6"
         ).isEmpty)
-    #expect(TunnelGuard.blockers(surge: false, proxy: false, routes: "8000::/1 link#10 USc utun2").count == 1)
+    #expect(
+        TunnelGuard.blockers(surge: false, proxy: false, routes: "8000::/1 link#10 USc utun2").count
+            == 1)
 }
 
 private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
@@ -79,7 +81,8 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
         withExtendedLifetime(delegate) {}
     }
     func call(_ command: TunnelCommand) async throws -> String {
-        try await TunnelClient.request(command, on: NSXPCConnection(listenerEndpoint: listener.endpoint))
+        try await TunnelClient.request(
+            command, on: NSXPCConnection(listenerEndpoint: listener.endpoint))
     }
     #expect(try await call(.status) == "mock")
     do {
@@ -91,7 +94,8 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"] != nil))
 func offlinePreflight() throws {
-    let bin = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"]))
+    let bin = URL(
+        fileURLWithPath: try #require(ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"]))
     let sample = Data(
         """
         {"outbounds":[{"type":"socks","tag":"edge","server":"192.0.2.10","server_port":1080},
@@ -119,7 +123,8 @@ func daemonRefusesStart() async throws {
         withExtendedLifetime(delegate) {}
     }
     func request(_ command: TunnelCommand) async throws -> String {
-        try await TunnelClient.request(command, on: NSXPCConnection(listenerEndpoint: listener.endpoint))
+        try await TunnelClient.request(
+            command, on: NSXPCConnection(listenerEndpoint: listener.endpoint))
     }
     #expect(try await request(.status).isEmpty)
     #expect(try await request(.diagnostics) == "未启动")
@@ -134,4 +139,82 @@ func daemonRefusesStart() async throws {
     #expect(try await request(.stop).isEmpty)
     #expect(try await request(.diagnostics) == "TUN 已停止")
     #expect(try await request(.status).isEmpty)
+}
+
+@Test func trialKeepsPolicyWithoutPrivilegedInbound() throws {
+    let input = Data(
+        """
+        {"outbounds":[{"tag":"edge","type":"vless","server":"127.0.0.1","server_port":443,
+          "uuid":"b958ee50-60e7-4f64-8231-edd63c9dc22d","flow":"xtls-rprx-vision",
+          "tls":{"enabled":true,"server_name":"test.invalid"}},{"tag":"direct","type":"direct"}],
+         "route":{"final":"edge","rules":[{"protocol":["quic"],"action":"reject"}]},
+         "recovery_url":"https://test.invalid/check"}
+        """.utf8)
+    let plan = try TunnelProfile.prepare(input, secret: "test")
+    #expect(plan.kind == "vless" && plan.final == "edge" && plan.ruleCount == 1)
+    let local = try plan.localTrial()
+    let root = try #require(JSONSerialization.jsonObject(with: local) as? Object)
+    let inputs = try #require(root["inbounds"] as? [Object])
+    #expect(inputs.count == 1)
+    #expect(inputs.first?["listen"] as? String == "127.0.0.1")
+    #expect(inputs.first?["listen_port"] as? Int == 17890)
+    #expect(inputs.first?["type"] as? String == "mixed")
+    #expect(root["experimental"] == nil && root["recovery_url"] == nil)
+    #expect((root["outbounds"] as? [Object])?.count == 2)
+    #expect((root["route"] as? Object)?["final"] as? String == "edge")
+    #expect((root["route"] as? Object)?["auto_detect_interface"] == nil)
+    if let binary = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"] {
+        for config in [plan.config, local] {
+            try CoreCheck.validate(config, binary: URL(fileURLWithPath: binary))
+        }
+    }
+    let duplicate = Data(
+        #"{"outbounds":[{"tag":"x","type":"direct"},{"tag":"x","type":"direct"}],"route":{"final":"x"}}"#
+            .utf8)
+    #expect(throws: TunnelError.self) { try TunnelProfile.prepare(duplicate, secret: "test") }
+}
+
+// scripts/test-vision.py supplies a temporary TLS peer and HTTP endpoint.
+// Trust the self-signed certificate only for this synthetic loopback fixture.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["SINGSCOPE_VISION_PORTS"] != nil))
+func visionTrial() throws {
+    let env = ProcessInfo.processInfo.environment
+    let ports = try #require(
+        env["SINGSCOPE_VISION_PORTS"]?.split(separator: ",").compactMap { UInt16($0) })
+    try #require(ports.count == 3)
+    let input = Data(
+        """
+        {"outbounds":[{"tag":"edge","type":"vless","server":"127.0.0.1","server_port":\(ports[0]),
+          "uuid":"\(try #require(env["SINGSCOPE_VISION_ID"]))","flow":"xtls-rprx-vision",
+          "tls":{"enabled":true,"server_name":"test.invalid","insecure":true}}],
+         "route":{"final":"edge"}}
+        """.utf8)
+    let rendered = try TunnelProfile.prepare(input, secret: "unused").localTrial()
+    let local = String(decoding: rendered, as: UTF8.self)
+        .replacingOccurrences(of: #""listen_port":17890"#, with: #""listen_port":"# + String(ports[1]))
+    let core = Process()
+    core.executableURL = URL(fileURLWithPath: try #require(env["SINGBOX_BIN"]))
+    core.arguments = ["run", "-c", "stdin"]
+    try CoreCheck.feed(Data(local.utf8), to: core)
+    defer {
+        if core.isRunning { core.terminate() }
+        core.waitUntilExit()
+    }
+    for scheme in ["socks5h", "http"] {
+        let curl = Process()
+        curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        curl.environment = [:]
+        curl.arguments = [
+            "-q", "--silent", "--fail", "--retry-connrefused", "--retry", "2",
+            "--max-time", "4", "--proxy", "\(scheme)://127.0.0.1:\(ports[1])",
+            "http://127.0.0.1:\(ports[2])/test",
+        ]
+        let pipe = Pipe()
+        curl.standardOutput = pipe
+        try curl.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        curl.waitUntilExit()
+        #expect(core.isRunning && curl.terminationStatus == 0)
+        #expect(data == Data("vision-ok".utf8))
+    }
 }

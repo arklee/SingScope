@@ -10,6 +10,10 @@ import Foundation
     let frame = meter.sample(next, at: 3)
     #expect(frame.rate.down == Double(next.downloadTotal - first.downloadTotal) / 2)
     #expect(frame.rows(.app).count == 5)
+    let totals = frame.rows(.app, totals: true)
+    #expect(totals.first?.name == "Safari")
+    #expect(totals.reduce(0) { $0 + $1.downloaded } == Double(next.downloadTotal))
+    #expect(totals.reduce(0) { $0 + $1.uploaded } == Double(next.uploadTotal))
     #expect(frame.rows(.app, query: "safari").first?.flows.count == 2)
     #expect(frame.rows(.connection, query: "192.0.2.1").count == 1)
     #expect(frame.rows(.host).count == 6)
@@ -44,10 +48,25 @@ func liveCore() async throws {
     #expect(after.downloadTotal > before.downloadTotal)
     #expect(after.connections?.first?.ip == "127.0.0.1")
     #expect(after.connections?.first?.chains?.contains("direct") == true)
-    #expect(await api.receivingTraffic())
+    #expect(await api.receivingTraffic(on: "direct"))
     #expect(await api.resetConnections())
     try await Task.sleep(for: .milliseconds(200))
     #expect(try await (api.read().connections ?? []).isEmpty)
     #expect(await api.alive())
     await #expect(throws: URLError.self) { _ = try await Controller(port: port, secret: "invalid").read() }
+}
+
+@Test func onlyCountDefaultRouteAfterWake() throws {
+    let prior = Demo.snapshot(100)
+    let later = Demo.snapshot(101)
+    #expect(later.receivedData(since: prior, on: "proxy"))
+    #expect(!later.receivedData(since: later, on: "proxy"))
+    let directOnly = Snapshot(downloadTotal: later.downloadTotal, uploadTotal: 0,
+                              connections: later.connections?.filter { $0.outbound == "direct" })
+    #expect(!directOnly.receivedData(since: prior, on: "proxy"))
+    #expect(directOnly.receivedData(since: prior, on: "direct"))
+    let selected = try JSONDecoder().decode(Snapshot.self, from: Data(
+        #"{"downloadTotal":8,"uploadTotal":0,"connections":[{"id":"s","metadata":{},"download":8,"upload":0,"chains":["direct","group"]}]}"#.utf8))
+    #expect(selected.receivedData(since: prior, on: "group"))
+    #expect(!selected.receivedData(since: prior, on: "direct"))
 }

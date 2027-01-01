@@ -108,6 +108,18 @@ func agentLifecycle() async throws {
         try await second.stop()
         #expect(try await service.current() == nil)
         #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "active.json").path))
+        let original = try Data(contentsOf: file)
+        let trial = Data(String(decoding: original, as: UTF8.self)
+            .replacingOccurrences(of: #""tag": "local""#, with: #""tag": "_singscope_trial""#).utf8)
+        let session = try await service.apply(trial: trial)
+        #expect(session.isTrial)
+        _ = try await session.controller.read()
+        #expect(try await second.current()?.isTrial == true)
+        await #expect(throws: ServiceError.self) { try await second.apply(trial: trial) }
+        try await second.stop()
+        #expect(try Data(contentsOf: file) == original)
+        #expect(try await service.current() == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "active.json").path))
         try FileManager.default.removeItem(at: dir)
     } catch {
         print("Test directory:", dir.path)

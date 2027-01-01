@@ -32,7 +32,9 @@ public enum TunnelProfile {
             if children.contains(key) { continue }
             if strings.contains(key), let s = item as? String, !s.contains("\0") {
                 result[key] = s
-            } else if flags.contains(key), let n = item as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+            } else if flags.contains(key), let n = item as? NSNumber,
+                CFGetTypeID(n) == CFBooleanGetTypeID()
+            {
                 result[key] = n.boolValue
             } else if lists.contains(key), let a = item as? [String] {
                 result[key] = a
@@ -60,7 +62,8 @@ public enum TunnelProfile {
             let tag = node["tag"] as? String, !tag.isEmpty
         else { throw TunnelError("不支持的出站类型或缺少 tag。") }
         if let value = input["server_port"] {
-            guard let port = value as? UInt16, port > 0, CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID()
+            guard let port = value as? UInt16, port > 0,
+                CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID()
             else { throw TunnelError("server_port 无效。") }
             node["server_port"] = port
         }
@@ -94,7 +97,45 @@ public enum TunnelProfile {
         try prepare(data, secret: secret).config
     }
 
-    public static func prepare(_ data: Data, secret: String) throws -> (config: Data, probe: Probe?) {
+    public struct Prepared: Sendable {
+        public let config: Data
+        public let probe: Probe?
+        public let final: String
+        public let kind: String
+        public let ruleCount: Int
+
+        public var summary: String {
+            let mode =
+                kind == "direct" ? "默认直连" : kind == "selector" ? "默认使用选择组" : "默认出站 " + kind.uppercased()
+            return "\(mode) · \(ruleCount) 条规则"
+        }
+
+        // Reuse only the sanitized outbounds and routing policy. Never copy the
+        // privileged inbound or its controller into the login-session service.
+        public func localTrial() throws -> Data {
+            guard var local = try JSONSerialization.jsonObject(with: config) as? Object else {
+                throw TunnelError("运行配置无效。")
+            }
+            local.removeValue(forKey: "experimental")
+            // The trial must respect existing system routes, including another VPN.
+            if var route = local["route"] as? Object {
+                route.removeValue(forKey: "auto_detect_interface")
+                local["route"] = route
+            }
+            local["inbounds"] = [
+                ["type": "mixed", "tag": "_singscope_trial", "listen": "127.0.0.1", "listen_port": 17890]
+                    as Object
+            ]
+            if let probe {
+                local["outbounds"] = (local["outbounds"] as? [Object])?.filter {
+                    $0["tag"] as? String != probe.direct
+                }
+            }
+            return try JSONSerialization.data(withJSONObject: local, options: [.sortedKeys])
+        }
+    }
+
+    public static func prepare(_ data: Data, secret: String) throws -> Prepared {
         guard data.count <= limit, !secret.isEmpty,
             let root = try JSONSerialization.jsonObject(with: data) as? Object,
             let nodes = root["outbounds"] as? [Object], (1...32).contains(nodes.count),
@@ -105,7 +146,11 @@ public enum TunnelProfile {
         _ = try fields(root, children: ["outbounds", "route", "recovery_url"])
         var outputs = try nodes.map(outbound)
         var route = try fields(routing, strings: ["final"], children: ["rules"])
-        guard let final = route["final"] as? String, outputs.contains(where: { $0["tag"] as? String == final })
+        guard Set(outputs.compactMap { $0["tag"] as? String }).count == outputs.count else {
+            throw TunnelError("出站 tag 必须唯一。")
+        }
+        guard let final = route["final"] as? String,
+            let kind = outputs.first(where: { $0["tag"] as? String == final })?["type"] as? String
         else { throw TunnelError("route.final 必须指向有效的出站。") }
         var probe: Probe?
         if let raw = root["recovery_url"] {
@@ -132,7 +177,8 @@ public enum TunnelProfile {
                 let rule = try fields(
                     item, strings: ["action", "outbound"], flags: ["ip_is_private", "invert"],
                     lists: [
-                        "domain", "domain_suffix", "domain_keyword", "ip_cidr", "process_name", "process_path",
+                        "domain", "domain_suffix", "domain_keyword", "ip_cidr", "process_name",
+                        "process_path",
                         "network", "protocol",
                     ])
                 guard ["route", "reject"].contains(rule["action"] as? String ?? "route") else {
@@ -153,11 +199,14 @@ public enum TunnelProfile {
         let config: Object = [
             "log": ["level": "warn"], "inbounds": [tun], "outbounds": outputs, "route": route,
             "dns": ["servers": [["type": "local", "tag": "system"]]],
-            "experimental": ["clash_api": ["external_controller": "127.0.0.1:\(port)", "secret": secret]],
+            "experimental": [
+                "clash_api": ["external_controller": "127.0.0.1:\(port)", "secret": secret]
+            ],
         ]
-        return (
-            try JSONSerialization.data(
-                withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes]), probe
+        return Prepared(
+            config: try JSONSerialization.data(
+                withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes]),
+            probe: probe, final: final, kind: kind, ruleCount: rules.count - 1
         )
     }
 }

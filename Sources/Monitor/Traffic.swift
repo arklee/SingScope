@@ -3,6 +3,15 @@ import Foundation
 public struct Snapshot: Decodable, Sendable {
     public let downloadTotal, uploadTotal: Int64
     public let connections: [Flow]?
+
+    // sing-box reverses the outbound chain for Clash API. The last tag is
+    // the route decision, even if a selector resolves to a different leaf.
+    func receivedData(since prior: Snapshot, on outbound: String) -> Bool {
+        let old = Dictionary((prior.connections ?? []).map { ($0.id, $0.download) }, uniquingKeysWith: max)
+        return (connections ?? []).contains {
+            $0.chains?.last == outbound && $0.download > (old[$0.id] ?? 0)
+        }
+    }
 }
 
 public struct Flow: Decodable, Sendable, Identifiable {
@@ -45,13 +54,15 @@ public struct Row: Identifiable, Sendable {
     public let id, name: String
     public var rate = Rate()
     public var flows: [Flow] = []
+    public var downloaded = 0.0
+    public var uploaded = 0.0
 }
 
 public struct Frame: Sendable {
     public let snapshot: Snapshot
     public let rate: Rate
     let speeds: [String: Rate]
-    public func rows(_ by: Dimension, query: String = "") -> [Row] {
+    public func rows(_ by: Dimension, query: String = "", totals: Bool = false) -> [Row] {
         var groups: [String: Row] = [:]
         for flow in snapshot.connections ?? [] {
             if !query.isEmpty && ![flow.app, flow.host, flow.ip, flow.outbound, flow.metadata.processPath ?? ""]
@@ -65,12 +76,15 @@ public struct Frame: Sendable {
             let key = by == .connection ? flow.id : name
             var row = groups.removeValue(forKey: key) ?? Row(id: key, name: name)
             row.flows.append(flow)
+            row.downloaded += Double(flow.download)
+            row.uploaded += Double(flow.upload)
             row.rate.down += speeds[flow.id]?.down ?? 0
             row.rate.up += speeds[flow.id]?.up ?? 0
             groups[key] = row
         }
         return groups.values.sorted {
-            let a = $0.rate.down + $0.rate.up, b = $1.rate.down + $1.rate.up
+            let a = totals ? $0.downloaded + $0.uploaded : $0.rate.down + $0.rate.up
+            let b = totals ? $1.downloaded + $1.uploaded : $1.rate.down + $1.rate.up
             return a == b ? $0.id < $1.id : a > b
         }
     }

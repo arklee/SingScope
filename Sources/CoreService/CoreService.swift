@@ -96,11 +96,11 @@ public actor CoreService {
         return try LocalProfile(Data(contentsOf: active), apiPort: apiPort, existing: true)
     }
 
-    private func validated() throws -> LocalProfile {
+    private func validated(trial: Data? = nil) throws -> LocalProfile {
         guard files.isExecutableFile(atPath: executable.path) else {
             throw ServiceError("未找到内置 sing-box，请使用打包后的 SingScope.app。")
         }
-        let profile = try LocalProfile(Data(contentsOf: editableFile()), apiPort: apiPort)
+        let profile = try LocalProfile(trial ?? Data(contentsOf: editableFile()), apiPort: apiPort)
         let file = directory.appending(path: ".check-\(UUID().uuidString).json")
         defer { try? files.removeItem(at: file) }
         try write(profile.data, to: file)
@@ -193,14 +193,15 @@ public actor CoreService {
     }
 
     /// Validate first. Keep a copy of the last running profile until the new API responds.
-    public func apply() async throws -> LocalProfile {
+    public func apply(trial: Data? = nil) async throws -> LocalProfile {
         let fd = try lock()
         defer {
             close(fd)
             busy = false
         }
-        let next = try validated()
         let previous = try current()
+        if trial != nil && previous != nil { throw ServiceError("请先停止本机内核。") }
+        let next = try validated(trial: trial)
         if next.controller.port != previous?.controller.port
             && previous?.ports.contains(next.controller.port) != true
         {

@@ -38,7 +38,7 @@ extension Model {
                     managed = nil
                     needsCleanup = false
                     start()
-                    message = "内核已停止，已切回离线演示"
+                    message = "本机内核已停止。"
                 case .log:
                     let log = await service.logFile()
                     if !NSWorkspace.shared.open(log) { message = "暂无内核日志" }
@@ -62,7 +62,7 @@ extension Model {
         }
     }
 
-    private func attach(_ profile: LocalProfile) {
+    func attach(_ profile: LocalProfile) {
         needsCleanup = false
         managed = profile
         start(profile.controller)
@@ -79,7 +79,6 @@ struct ServicePanel: View {
     @State private var token = ""
     @State private var port = "9090"
     @State private var external = false
-    @State private var showTunnel = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -89,13 +88,13 @@ struct ServicePanel: View {
                 if model.working { ProgressView().controlSize(.small) }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Picker("模式", selection: $showTunnel) {
+            Picker("模式", selection: $model.showTunnel) {
                 Text("本机代理").tag(false)
                 Text("原生 TUN").tag(true)
-            }.labelsHidden().pickerStyle(.segmented).disabled(model.tunnel)
-                .onChange(of: showTunnel) { model.message = nil }
-            if showTunnel || model.tunnel {
-                TunnelPanel(model: model)
+            }.labelsHidden().pickerStyle(.segmented).disabled(model.tunnel || model.working)
+                .onChange(of: model.showTunnel) { model.message = nil }
+            if model.showTunnel || model.tunnel {
+                TunnelPanel(model: model).disabled(model.working)
             } else {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
@@ -109,27 +108,39 @@ struct ServicePanel: View {
                                 Text(model.needsCleanup ? "服务异常" : "未启动").foregroundStyle(.secondary)
                             }
                         }
-                        Text("初始配置仅在本机 17890 端口提供 HTTP 和 SOCKS 直连。可编辑 config.json 添加自己的节点。不会更改系统代理或启用 TUN。")
+                        if model.trial {
+                            Text(
+                                "正在试用 tun.json 的出站和规则。请在单个应用中设置 HTTP 或 SOCKS5 代理 127.0.0.1:17890。停止后可改用 config.json。"
+                            )
+                        } else {
+                            Text("此处使用 config.json，初始配置仅直连。要试用 tun.json 的节点，请前往「原生 TUN」选择「本机试用」。")
+                        }
                         Text("退出 SingScope 后内核继续运行，注销时结束。重新打开会自动接管。")
                             .foregroundStyle(.secondary)
                         HStack {
-                            Button("显示配置") { model.perform(.edit) }
-                            Button("检查配置") { model.perform(.check) }
+                            if model.trial {
+                                Button("显示配置") { model.operate(.reveal) }
+                            } else {
+                                Button("显示配置") { model.perform(.edit) }
+                                Button("检查配置") { model.perform(.check) }
+                            }
                             Button("日志") { model.perform(.log) }
                             Spacer()
                             if model.managed != nil || model.needsCleanup {
-                                Button("停止") { model.perform(.stop) }
+                                Button(model.trial ? "停止试用" : "停止") { model.perform(.stop) }
                             }
-                            Button(model.managed == nil ? "启动内核" : "应用并重启") { model.perform(.apply) }
-                                .buttonStyle(.borderedProminent)
+                            if !model.trial {
+                                Button(model.managed == nil ? "启动内核" : "应用并重启") { model.perform(.apply) }
+                                    .buttonStyle(.borderedProminent)
+                            }
                         }
                     }.padding(8)
-                }
+                }.disabled(model.working)
             }
             if let message = model.message {
                 Text(message).font(.callout).textSelection(.enabled).lineLimit(6)
             }
-            if !showTunnel && !model.tunnel && model.managed == nil && !model.needsCleanup {
+            if !model.showTunnel && !model.tunnel && model.managed == nil && !model.needsCleanup {
                 DisclosureGroup("只读连接其他本机内核", isExpanded: $external) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("仅连接 127.0.0.1 的 Clash API，密钥仅本次使用。")
@@ -137,7 +148,7 @@ struct ServicePanel: View {
                         SecureField("API 密钥", text: $token)
                         HStack {
                             Button("离线演示") {
-                                model.start()
+                                model.start(simulate: true)
                                 dismiss()
                             }
                             Spacer()
@@ -149,8 +160,8 @@ struct ServicePanel: View {
                             }.disabled((UInt16(port) ?? 0) == 0)
                         }
                     }.padding(.top, 8)
-                }
+                }.disabled(model.working)
             }
-        }.onAppear { showTunnel = model.tunnel }.padding(22).frame(width: 510).disabled(model.working)
+        }.padding(22).frame(width: 540)
     }
 }
