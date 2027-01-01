@@ -1,10 +1,10 @@
-# 原生 TUN · 0.5.0 开发版
+# 原生 TUN · 0.6.0 开发版
 
 当前阶段完成了本机编译、配置检查、路由冲突测试、匿名 XPC 通信和安装包静态检查。尚未执行管理员安装、系统 Mach 服务连接、实际 utun 收发或路由恢复测试。已验证模拟唤醒、切网决策及本机回环连接重置，尚未验证真实唤醒和切网。首次切换应在允许短暂断网的独立环境验证。
 
 ## 不切换网络即可检查
 
-打开「内核管理 → 原生 TUN」。面板会显示当前冲突。「显示配置」定位到 `~/Library/Application Support/SingScope/tun.json`，文件不存在时创建仅直连示例。「检查配置」执行 `sing-box check -c stdin`。这些操作都不创建网卡。「本机试用」可复用出站和规则，仅在回环地址启用 HTTP 和 SOCKS5 代理。不要在 Surge 运行时接管路由。
+打开「配置与启动 → 主配置」。面板会显示当前冲突。「… → 在 Finder 中显示」定位到 `~/Library/Application Support/SingScope/tun.json`，文件不存在时创建仅直连示例。「检查」执行 `sing-box check -c stdin`。这些操作都不创建网卡。「本机试用」可复用出站和规则，仅在回环地址启用 HTTP 和 SOCKS5 代理。不要在 Surge 运行时接管路由。
 
 应用的「安装包」菜单只在 Finder 中定位文件。两个 pkg 均未公证或使用 Developer ID 签名，适用于此本机开发构建。安装程序需要管理员权限。
 
@@ -16,7 +16,7 @@
 
 ## 受限的 tun.json
 
-本机模式继续使用 config.json。TUN 模式只接受标准 JSON 的 outbounds、route.final 和可选的 route.rules、[recovery_url](RECOVERY.md)。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
+本机试用和 TUN 共用 [主配置](CONFIG.md)，支持受限的 outbounds、route、dns、log 和 [recovery_url](RECOVERY.md)。高级独立内核使用 config.json。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
 
 ```json
 {
@@ -31,8 +31,8 @@
 }
 ```
 
-- 接受 direct、selector、socks、http、shadowsocks、trojan、vless、vmess、hysteria2、tuic 的部分参数。支持有限的 TLS、uTLS、Reality 和 transport 字段。规则支持 route 和 reject。具体字段见 [TunnelProfile.swift](../Sources/TunnelKit/TunnelProfile.swift)。额外字段、任意文件引用、插件、外部规则集和自定义入站会被拒绝。
-- 运行时固定生成 IPv4 / IPv6 双栈 tun 入站，MTU 1400，启用自动出口识别、进程识别及协议嗅探。使用系统解析器，不改系统 DNS 设置，不保证 DNS 查询通过远端节点。更具体的路由可能绕过 TUN。
+- 接受 direct、selector、socks、http、shadowsocks、trojan、vless、vmess、hysteria2、tuic 的部分参数。支持有限的 TLS、uTLS、Reality 和 transport 字段。路由动作支持 route、reject、sniff 和限定范围的 hijack-dns。具体字段见 [TunnelProfile.swift](../Sources/TunnelKit/TunnelProfile.swift)。额外字段、任意文件引用、插件、外部规则集和自定义入站会被拒绝。
+- 运行时固定生成 IPv4 / IPv6 双栈 tun 入站，MTU 1400，启用自动出口识别、进程识别及协议嗅探。默认使用系统解析器，不改系统 DNS 设置，不保证 DNS 查询通过远端节点。更具体的路由可能绕过 TUN。
 - 控制器仅监听 127.0.0.1:19092。每次启动重新生成密钥。运行配置经 stdin 传入内核。用户的 tun.json 可能包含明文节点凭据，请妥善保管。
 
 ## 服务与权限

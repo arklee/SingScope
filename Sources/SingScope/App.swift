@@ -34,8 +34,10 @@ import TunnelKit
         app.setActivationPolicy(.accessory)
         if CommandLine.arguments.contains("--preview-tun") {
             delegate.model.blockers = try TunnelGuard.inspect()
+            let example = try Data(contentsOf: URL(fileURLWithPath: "examples/vless-vision.json"))
+            let summary = try TunnelProfile.prepare(example, secret: "preview").summary
             let host = NSHostingView(
-                rootView: TunnelPanel(model: delegate.model).padding(20)
+                rootView: TunnelPanel(model: delegate.model, previewSummary: summary).padding(20)
                     .frame(width: 510).background(Color(nsColor: .windowBackgroundColor)))
             host.appearance = NSAppearance(named: .aqua)
             host.frame = NSRect(origin: .zero, size: host.fittingSize)
@@ -69,7 +71,7 @@ import TunnelKit
         menu.addItem(.separator())
         menu.addItem(withTitle: "打开 SingScope", action: #selector(show), keyEquivalent: "").target =
             self
-        menu.addItem(withTitle: "内核管理…", action: #selector(manage), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "配置与启动…", action: #selector(manage), keyEquivalent: "").target = self
         stopItem.target = self
         stopItem.isHidden = true
         menu.addItem(stopItem)
@@ -109,7 +111,7 @@ import TunnelKit
     @objc func stop() { if model.tunnel { model.operate(.disconnect) } else { model.perform(.stop) } }
     @objc func manage() {
         show()
-        model.showTunnel = model.tunnel || model.trial
+        model.showTunnel = !model.needsCleanup && (model.managed == nil || model.trial)
         model.panel = true
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

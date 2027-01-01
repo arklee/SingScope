@@ -26,8 +26,8 @@ struct Dashboard: View {
                 if model.demoMode {
                     Button("退出演示") { model.start() }
                 }
-                Button("内核管理") {
-                    model.showTunnel = model.tunnel || model.trial
+                Button("配置与启动") {
+                    model.showTunnel = !model.needsCleanup && (model.managed == nil || model.trial)
                     model.panel = true
                 }
             }
@@ -82,9 +82,9 @@ struct Dashboard: View {
                     ], startPoint: .leading, endPoint: .trailing),
                 in: RoundedRectangle(cornerRadius: 15))
             VStack(spacing: 18) {
-                option("network", "试用节点或启用 TUN", "使用 tun.json。可先在单个应用中试用，无需接管系统网络。", "试用设置", true)
+                option("network", "主配置 · 本机试用与 TUN", "导入或编辑 tun.json。两种模式共用出站、分流和 DNS。", "导入 / 编辑", true)
                 Divider()
-                option("desktopcomputer", "本机代理", "使用独立的 config.json，或只读连接已有的 Clash API。", "本机设置", false)
+                option("desktopcomputer", "独立内核", "使用独立的 config.json，或只读连接已有的 Clash API。", "高级设置", false)
             }.padding(22).background(.background, in: RoundedRectangle(cornerRadius: 12))
             if let message = model.message {
                 Text(message).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)

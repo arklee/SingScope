@@ -15,7 +15,7 @@ func bytes(_ value: Double) -> String {
 
 @MainActor final class Model: ObservableObject {
     @Published var demoMode = false
-    @Published var showTunnel = false
+    @Published var showTunnel = true
     @Published var frame: Frame?
     @Published var points: [Rate] = []
     @Published var source: Controller?

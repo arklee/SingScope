@@ -83,14 +83,14 @@ struct ServicePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Label("内核管理", systemImage: "cpu").font(.title2.bold())
+                Label("配置与启动", systemImage: "cpu").font(.title2.bold())
                 Spacer()
                 if model.working { ProgressView().controlSize(.small) }
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("模式", selection: $model.showTunnel) {
-                Text("本机代理").tag(false)
-                Text("原生 TUN").tag(true)
+                Text("主配置 · 本机试用与 TUN").tag(true)
+                Text("高级 · 独立内核").tag(false)
             }.labelsHidden().pickerStyle(.segmented).disabled(model.tunnel || model.working)
                 .onChange(of: model.showTunnel) { model.message = nil }
             if model.showTunnel || model.tunnel {
@@ -113,7 +113,7 @@ struct ServicePanel: View {
                                 "正在试用 tun.json 的出站和规则。请在单个应用中设置 HTTP 或 SOCKS5 代理 127.0.0.1:17890。停止后可改用 config.json。"
                             )
                         } else {
-                            Text("此处使用 config.json，初始配置仅直连。要试用 tun.json 的节点，请前往「原生 TUN」选择「本机试用」。")
+                            Text("此处使用 config.json，初始配置仅直连。要试用 tun.json 的节点，请前往「主配置」选择「本机试用」。")
                         }
                         Text("退出 SingScope 后内核继续运行，注销时结束。重新打开会自动接管。")
                             .foregroundStyle(.secondary)

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 public struct TunnelError: LocalizedError, Sendable {
     public let message: String
@@ -38,6 +39,8 @@ public enum TunnelProfile {
                 result[key] = n.boolValue
             } else if lists.contains(key), let a = item as? [String] {
                 result[key] = a
+            } else if lists.contains(key), let s = item as? String {
+                result[key] = [s]
             } else {
                 throw TunnelError("TUN 不支持该字段或值类型：\(key.prefix(60))")
             }
@@ -61,12 +64,7 @@ public enum TunnelProfile {
             ].contains(kind),
             let tag = node["tag"] as? String, !tag.isEmpty
         else { throw TunnelError("不支持的出站类型或缺少 tag。") }
-        if let value = input["server_port"] {
-            guard let port = value as? UInt16, port > 0,
-                CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID()
-            else { throw TunnelError("server_port 无效。") }
-            node["server_port"] = port
-        }
+        if let value = input["server_port"] { node["server_port"] = try portNumber(value) }
         if let tls = input["tls"] as? Object {
             var clean = try fields(
                 tls, strings: ["server_name", "min_version", "max_version"],
@@ -87,6 +85,73 @@ public enum TunnelProfile {
         return node
     }
 
+    private static func portNumber(_ value: Any) throws -> UInt16 {
+        guard let port = value as? UInt16, port > 0, CFGetTypeID(value as CFTypeRef) != CFBooleanGetTypeID()
+        else { throw TunnelError("端口必须为 1–65535 的整数。") }
+        return port
+    }
+
+    // DNS runs in the privileged core. Permit network resolvers only, never
+    // hosts files, certificate paths, remote providers or arbitrary headers.
+    private static func dnsOptions(_ raw: Any?, route: inout Object) throws -> Object {
+        let defaults: Object = ["servers": [["type": "local", "tag": "system"]]]
+        let input = raw ?? defaults
+        var dns = try fields(
+            input, strings: ["final", "strategy"], flags: ["disable_cache", "disable_expire"],
+            children: ["servers", "rules"])
+        guard let values = input as? Object, let servers = values["servers"] as? [Object],
+            (1...16).contains(servers.count)
+        else { throw TunnelError("dns.servers 需要 1–16 个服务器。") }
+        var tags = Set<String>()
+        var clean: [Object] = []
+        for server in servers {
+            guard let tag = server["tag"] as? String, !tag.isEmpty, tags.insert(tag).inserted,
+                let kind = server["type"] as? String, ["local", "udp", "tcp", "tls", "https"].contains(kind)
+            else { throw TunnelError("DNS 需要唯一 tag，类型限 local、udp、tcp、tls 或 https。") }
+            var item = try fields(
+                server, strings: ["type", "tag", "server", "path", "detour"],
+                children: ["server_port", "tls"])
+            if kind != "local" {
+                guard let host = server["server"] as? String,
+                    IPv4Address(host) != nil || IPv6Address(host) != nil
+                else { throw TunnelError("远程 DNS 的 server 请填写 IP，证书域名填入 tls.server_name。") }
+            }
+            if let port = server["server_port"] { item["server_port"] = try portNumber(port) }
+            if let tls = server["tls"] {
+                item["tls"] = try fields(tls, strings: ["server_name"], flags: ["enabled"])
+            }
+            clean.append(item)
+        }
+        dns["servers"] = clean
+        let fallback =
+            (route["default_domain_resolver"] as? String) ?? (dns["final"] as? String)
+            ?? (clean[0]["tag"] as? String ?? "")
+        guard let resolver = clean.first(where: { $0["tag"] as? String == fallback }),
+            resolver["detour"] == nil,
+            tags.contains(dns["final"] as? String ?? fallback)
+        else {
+            throw TunnelError("请检查 dns.final，并让 route.default_domain_resolver 指向不含 detour 的 DNS，避免解析节点时循环。")
+        }
+        route["default_domain_resolver"] = fallback
+        if let rules = values["rules"] {
+            guard let list = rules as? [Object], list.count <= 512 else {
+                throw TunnelError("dns.rules 最多 512 条。")
+            }
+            dns["rules"] = try list.map { entry in
+                let rule = try fields(
+                    entry, strings: ["action", "server"], flags: ["invert"],
+                    lists: ["domain", "domain_suffix", "domain_keyword", "query_type", "process_name"])
+                let action = rule["action"] as? String ?? "route"
+                guard
+                    action == "reject"
+                        || (action == "route" && tags.contains(rule["server"] as? String ?? ""))
+                else { throw TunnelError("DNS 规则须指定已有 server 或使用 reject。") }
+                return rule
+            }
+        }
+        return dns
+    }
+
     public struct Probe: Sendable {
         public let url: URL
         public let final: String
@@ -103,11 +168,14 @@ public enum TunnelProfile {
         public let final: String
         public let kind: String
         public let ruleCount: Int
+        public let dnsCount: Int
+        public let outboundCount: Int
+        public let insecureTLS: Bool
 
         public var summary: String {
             let mode =
                 kind == "direct" ? "默认直连" : kind == "selector" ? "默认使用选择组" : "默认出站 " + kind.uppercased()
-            return "\(mode) · \(ruleCount) 条规则"
+            return "\(mode) · \(outboundCount) 个出站 · \(ruleCount) 条路由规则 · \(dnsCount) 个 DNS"
         }
 
         // Reuse only the sanitized outbounds and routing policy. Never copy the
@@ -139,13 +207,19 @@ public enum TunnelProfile {
         guard data.count <= limit, !secret.isEmpty,
             let root = try JSONSerialization.jsonObject(with: data) as? Object,
             let nodes = root["outbounds"] as? [Object], (1...32).contains(nodes.count),
-            let routing = root["route"] as? Object
+            let routing = (root["route"] ?? Object()) as? Object
         else {
-            throw TunnelError("tun.json 需要 outbounds 和 route，最大 128 KB。")
+            throw TunnelError("请提供包含 1–32 个 outbounds 的 JSON，最大 128 KB。")
         }
-        _ = try fields(root, children: ["outbounds", "route", "recovery_url"])
+        _ = try fields(root, children: ["outbounds", "route", "recovery_url", "dns", "log"])
         var outputs = try nodes.map(outbound)
-        var route = try fields(routing, strings: ["final"], children: ["rules"])
+        var route = try fields(
+            routing, strings: ["final", "default_domain_resolver"], flags: ["find_process"],
+            children: ["rules"])
+        let dns = try dnsOptions(root["dns"], route: &route)
+        let log = try fields(
+            root["log"] ?? ["level": "warn"], strings: ["level"], flags: ["disabled", "timestamp"])
+        if route["final"] == nil && outputs.count == 1 { route["final"] = outputs[0]["tag"] }
         guard Set(outputs.compactMap { $0["tag"] as? String }).count == outputs.count else {
             throw TunnelError("出站 tag 必须唯一。")
         }
@@ -168,37 +242,53 @@ public enum TunnelProfile {
             outputs.append(["type": "direct", "tag": direct])
             probe = Probe(url: url, final: final, direct: direct)
         }
-        var rules: [Object] = [["action": "sniff"]]
+        var rules: [Object] = []
         if let raw = routing["rules"] {
             guard let list = raw as? [Object], list.count <= 512 else {
                 throw TunnelError("rules 需要数组，最多 512 条。")
             }
             for item in list {
-                let rule = try fields(
+                var rule = try fields(
                     item, strings: ["action", "outbound"], flags: ["ip_is_private", "invert"],
                     lists: [
                         "domain", "domain_suffix", "domain_keyword", "ip_cidr", "process_name",
                         "process_path",
-                        "network", "protocol",
-                    ])
-                guard ["route", "reject"].contains(rule["action"] as? String ?? "route") else {
-                    throw TunnelError("仅支持 route 与 reject 规则。")
+                        "network", "protocol", "port_range",
+                    ], children: ["port"])
+                if let value = item["port"] {
+                    rule["port"] = try ((value as? [Any]) ?? [value]).map(portNumber)
+                }
+                let action = rule["action"] as? String ?? "route"
+                switch action {
+                case "route":
+                    guard let tag = rule["outbound"] as? String,
+                        nodes.contains(where: { $0["tag"] as? String == tag })
+                    else { throw TunnelError("路由规则的 outbound 必须指向已有出站。") }
+                case "sniff", "reject": break
+                case "hijack-dns":
+                    guard rule["invert"] as? Bool != true,
+                        rule["protocol"] as? [String] == ["dns"] || rule["port"] as? [UInt16] == [53]
+                    else { throw TunnelError("hijack-dns 需要限定 protocol 为 dns 或 port 为 53。") }
+                default: throw TunnelError("路由动作仅支持 route、reject、sniff 和限定范围的 hijack-dns。")
                 }
                 rules.append(rule)
             }
         }
+        let ruleCount = rules.count
+        if !rules.contains(where: { $0["action"] as? String == "sniff" }) {
+            rules.insert(["action": "sniff"], at: 0)
+        }
         route["rules"] = rules
         route["auto_detect_interface"] = true
-        route["find_process"] = true
-        route["default_domain_resolver"] = "system"
+        route["find_process"] = route["find_process"] ?? true
         let tun: Object = [
             "type": "tun", "tag": "tun-in", "address": [address + "/30", address6 + "/126"],
             "mtu": 1400, "auto_route": true, "dns_mode": "disabled",
             "route_address": ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"],
         ]
         let config: Object = [
-            "log": ["level": "warn"], "inbounds": [tun], "outbounds": outputs, "route": route,
-            "dns": ["servers": [["type": "local", "tag": "system"]]],
+            "log": log, "inbounds": [tun], "outbounds": outputs, "route": route,
+            "dns": dns,
             "experimental": [
                 "clash_api": ["external_controller": "127.0.0.1:\(port)", "secret": secret]
             ],
@@ -206,7 +296,9 @@ public enum TunnelProfile {
         return Prepared(
             config: try JSONSerialization.data(
                 withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes]),
-            probe: probe, final: final, kind: kind, ruleCount: rules.count - 1
+            probe: probe, final: final, kind: kind, ruleCount: ruleCount,
+            dnsCount: (dns["servers"] as? [Object])?.count ?? 0, outboundCount: nodes.count,
+            insecureTLS: nodes.contains { ($0["tls"] as? Object)?["insecure"] as? Bool == true }
         )
     }
 }

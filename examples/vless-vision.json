@@ -1,0 +1,28 @@
+{
+  "log": { "level": "warn" },
+  "dns": {
+    "servers": [{ "type": "local", "tag": "system" }],
+    "final": "system"
+  },
+  "outbounds": [
+    {
+      "type": "vless",
+      "tag": "edge",
+      "server": "node.example.org",
+      "server_port": 443,
+      "uuid": "7ca3ff17-9a2d-40ed-a25a-732f2c2c3015",
+      "flow": "xtls-rprx-vision",
+      "tls": { "enabled": true, "server_name": "node.example.org" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "default_domain_resolver": "system",
+    "rules": [
+      { "ip_is_private": true, "outbound": "direct" },
+      { "domain_suffix": ["example.net"], "outbound": "direct" },
+      { "protocol": ["quic"], "action": "reject" }
+    ],
+    "final": "edge"
+  }
+}

@@ -3,43 +3,22 @@ import CoreService
 import Monitor
 import SwiftUI
 import TunnelKit
+import UniformTypeIdentifiers
 
-private struct Preview: Identifiable, Sendable {
+private struct Preview: Identifiable {
+    enum Action {
+        case run(trial: Bool, data: Data)
+        case save(ProfileStore.Candidate)
+    }
     let id = UUID()
-    let trial: Bool
-    let data: Data
+    let action: Action
     let summary: String
-}
-
-private actor TunnelFiles {
-    static let shared = TunnelFiles()
-    private let file = URL.applicationSupportDirectory.appending(path: "SingScope/tun.json")
-
-    func reveal() throws -> URL {
-        try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700])
-        if !FileManager.default.fileExists(atPath: file.path) {
-            try TunnelProfile.example.write(to: file, options: .withoutOverwriting)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        }
-        return file
-    }
-
-    func validate(trial: Bool = false) throws -> Preview {
-        let raw = try Data(contentsOf: reveal())
-        let plan = try TunnelProfile.prepare(raw, secret: UUID().uuidString)
-        let runtime = try trial ? plan.localTrial() : plan.config
-        try CoreCheck.validate(
-            runtime, binary: Bundle.main.bundleURL.appending(path: "Contents/Helpers/sing-box"))
-        let details = trial ? "" : plan.probe == nil ? " · 仅本地检查" : " · 已配置 HTTPS 探测，失败时会直连探测站点"
-        return Preview(trial: trial, data: trial ? runtime : raw, summary: plan.summary + details)
-    }
 }
 
 extension Model {
     enum TunnelOperation {
-        case refresh, reveal, check
+        case refresh, reveal, edit, check
+        case save(ProfileStore.Candidate)
         case connect(Data)
         case trial(Data)
         case disconnect
@@ -77,12 +56,19 @@ extension Model {
                     try await syncTunnel()
                     if !tunnel { blockers = try await Task.detached { try TunnelGuard.inspect() }.value }
                 case .reveal:
-                    let url = try await TunnelFiles.shared.reveal()
+                    let url = try await ProfileStore.shared.editableFile()
                     NSWorkspace.shared.activateFileViewerSelecting([url])
+                case .edit:
+                    let url = try await ProfileStore.shared.editableFile()
+                    if !NSWorkspace.shared.open(url) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
                 case .check:
-                    let checked = try await TunnelFiles.shared.validate()
-                    blockers = try await Task.detached { try TunnelGuard.inspect() }.value
-                    message = "配置检查通过 · " + checked.summary
+                    _ = try await ProfileStore.shared.checked()
+                    message = "本机试用与 TUN 配置检查通过。未测试服务器连通性。"
+                case .save(let candidate):
+                    try await ProfileStore.shared.save(candidate)
+                    message = "已保存 tun.json。" + (trial || tunnel ? "当前连接未改变，下次启动生效。" : "未启动代理。")
                 case .trial(let local):
                     guard !tunnel, managed == nil, !needsCleanup else { throw TunnelError("请先停止现有内核。") }
                     attach(try await CoreService.shared.apply(trial: local))
@@ -122,6 +108,32 @@ extension Model {
 struct TunnelPanel: View {
     @ObservedObject var model: Model
     @State private var preview: Preview?
+    @State private var status: ProfileStore.Status?
+    var previewSummary: String?
+
+    private func importProfile(restore: Bool) {
+        guard !model.working else { return }
+        model.message = nil
+        model.working = true
+        Task {
+            defer { model.working = false }
+            var source: URL?
+            if !restore {
+                let picker = NSOpenPanel()
+                picker.allowedContentTypes = [.json]
+                picker.prompt = "预览导入"
+                picker.message = "请选择本地 sing-box JSON。原文件不会被修改。"
+                guard await picker.begin() == .OK, let file = picker.url else { return }
+                source = file
+            }
+            do {
+                let candidate = try await ProfileStore.shared.preview(source: source)
+                preview = Preview(action: .save(candidate), summary: candidate.summary)
+            } catch {
+                model.message = error.localizedDescription
+            }
+        }
+    }
 
     private func confirm(trial: Bool) {
         guard !model.working else { return }
@@ -129,7 +141,16 @@ struct TunnelPanel: View {
         model.message = nil
         Task {
             defer { model.working = false }
-            do { preview = try await TunnelFiles.shared.validate(trial: trial) } catch {
+            do {
+                let (raw, plan) = try await ProfileStore.shared.checked()
+                var summary = plan.summary
+                if !trial {
+                    summary += plan.probe == nil ? " · 仅本地检查" : " · HTTPS 探测失败时会直连探测站点"
+                }
+                if plan.insecureTLS { summary += "\n有出站关闭了 TLS 证书校验。" }
+                preview = Preview(
+                    action: .run(trial: trial, data: try trial ? plan.localTrial() : raw), summary: summary)
+            } catch {
                 model.message = error.localizedDescription
             }
         }
@@ -148,16 +169,24 @@ struct TunnelPanel: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("原生 TUN", systemImage: "network").font(.headline)
+                    Label("tun.json", systemImage: "doc.text").font(.headline)
                     Spacer()
-                    Text(model.tunnel ? "已启动" : model.installed ? "特权服务已安装" : "特权服务未安装")
-                        .foregroundStyle(.secondary)
-                    Button("刷新") { model.operate(.refresh) }
+                    Button("导入配置…") { importProfile(restore: false) }
+                    Button("编辑") { model.operate(.edit) }
+                    Button("检查") { model.operate(.check) }
+                    Menu {
+                        Button("在 Finder 中显示") { model.operate(.reveal) }
+                        Button("恢复上一版…") { importProfile(restore: true) }.disabled(status?.canRestore != true)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }.menuStyle(.borderlessButton).fixedSize().help("显示文件或恢复上一版")
                 }
-                Text("tun.json").font(.headline)
+                Text(status?.summary ?? previewSummary ?? "读取配置中…").font(.callout).foregroundStyle(.secondary)
+                Text("编辑出站、路由和 DNS。入站和控制接口由应用生成。修改后下次启动生效。")
+                    .foregroundStyle(.secondary)
+                Divider()
                 HStack {
-                    Button("显示配置") { model.operate(.reveal) }
-                    Button("检查配置") { model.operate(.check) }
+                    Label("本机试用", systemImage: "desktopcomputer").font(.headline)
                     Spacer()
                     if model.trial {
                         Button("停止试用") { model.perform(.stop) }
@@ -175,7 +204,13 @@ struct TunnelPanel: View {
                         .foregroundStyle(.secondary)
                 }
                 Divider()
-                Label("全局接管", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
+                HStack {
+                    Label("原生 TUN", systemImage: "network").font(.headline)
+                    Spacer()
+                    Text(model.tunnel ? "已启动" : model.installed ? "特权服务已安装" : "特权服务未安装")
+                        .foregroundStyle(.secondary)
+                    Button("刷新") { model.operate(.refresh) }
+                }
                 if model.managed != nil || model.needsCleanup {
                     Text(model.trial ? "全局接管前请先停止试用。" : "请先停止本机代理。").foregroundStyle(.orange)
                 }
@@ -185,7 +220,7 @@ struct TunnelPanel: View {
                     )
                     .foregroundStyle(.orange)
                 }
-                Text("TUN 接管 IPv4 和 IPv6 默认流量，沿用系统 DNS。退出界面后服务继续运行。")
+                Text("接管 IPv4 和 IPv6 默认流量，不修改系统 DNS 设置。退出界面后服务继续运行。")
                 HStack {
                     if model.tunnel {
                         Button("停止 TUN") { model.operate(.disconnect) }
@@ -210,17 +245,35 @@ struct TunnelPanel: View {
                     .foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true).padding(8)
         }.onAppear { model.operate(.refresh) }
+            .task(id: model.working) {
+                if !model.working { status = await ProfileStore.shared.status() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
+                _ in
+                Task { status = await ProfileStore.shared.status() }
+            }
             .alert(item: $preview) { item in
-                let warning =
-                    item.trial
-                    ? "仅启动本机 HTTP / SOCKS5 代理。其他本机进程也可访问 127.0.0.1:17890。若有其他 VPN 运行，出站流量仍可能经过它。"
-                    : "将接管默认路由。已有连接可能中断，DNS 仍由系统处理。重建期间流量可能直连。"
-                return Alert(
-                    title: Text(item.trial ? "启动本机试用？" : "启动 TUN 并接管默认路由？"),
-                    message: Text(item.summary + "\n\n" + warning),
-                    primaryButton: .default(Text(item.trial ? "启动试用" : "启动 TUN")) {
-                        model.operate(item.trial ? .trial(item.data) : .connect(item.data))
-                    }, secondaryButton: .cancel(Text("取消")))
+                switch item.action {
+                case .save(let candidate):
+                    let detail = candidate.replacing ? "替换 tun.json 并保留上一版。" : "另存为本机 tun.json。"
+                    return Alert(
+                        title: Text(candidate.restoring ? "恢复上一版配置？" : "导入配置？"),
+                        message: Text(item.summary + "\n\n" + detail + "不会启动或重启内核。"),
+                        primaryButton: .default(Text(candidate.restoring ? "恢复" : "保存配置")) {
+                            model.operate(.save(candidate))
+                        }, secondaryButton: .cancel(Text("取消")))
+                case .run(let trial, let data):
+                    let warning =
+                        trial
+                        ? "仅启动本机 HTTP / SOCKS5 代理。其他本机进程也可访问 127.0.0.1:17890。若有其他 VPN 运行，出站流量仍可能经过它。"
+                        : "将接管默认路由。已有连接可能中断，不修改系统 DNS 设置。重建期间流量可能直连。"
+                    return Alert(
+                        title: Text(trial ? "启动本机试用？" : "启动 TUN 并接管默认路由？"),
+                        message: Text(item.summary + "\n\n" + warning),
+                        primaryButton: .default(Text(trial ? "启动试用" : "启动 TUN")) {
+                            model.operate(trial ? .trial(data) : .connect(data))
+                        }, secondaryButton: .cancel(Text("取消")))
+                }
             }
     }
 }
