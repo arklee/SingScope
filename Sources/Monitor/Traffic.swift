@@ -31,10 +31,52 @@ public struct Flow: Decodable, Sendable, Identifiable {
         }
         return path.isEmpty ? "未识别" : (path as NSString).lastPathComponent
     }
+    public var appBundlePath: String? {
+        guard let path = metadata.processPath, !path.isEmpty else { return nil }
+        guard let range = path.range(of: ".app/") else {
+            return path.hasSuffix(".app") ? path : nil
+        }
+        return String(path[..<range.upperBound].dropLast())
+    }
     public var ip: String { metadata.destinationIP ?? "" }
     public var host: String { metadata.host ?? "" }
     public var target: String { !host.isEmpty ? host : ip.isEmpty ? "未知目标" : ip }
     public var outbound: String { chains?.reversed().joined(separator: " → ") ?? "" }
+}
+
+public enum Format {
+    public static func bytes(_ value: Double) -> String {
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var amount = max(0, value)
+        var i = 0
+        while amount >= 1000 && i < units.count - 1 {
+            amount /= 1000
+            i += 1
+        }
+        if i == 0 || amount >= 100 {
+            return String(format: "%.0f %@", amount, units[i])
+        }
+        return String(format: "%.1f %@", amount, units[i])
+    }
+
+    public static func rate(_ value: Double) -> String {
+        bytes(value) + "/s"
+    }
+
+    /// Compact width-stable format for the menu bar (e.g. "0 B/s", "36 KB/s", "1.2 MB/s").
+    public static func compactSpeed(_ value: Double) -> String {
+        let units = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"]
+        var amount = max(0, value)
+        var i = 0
+        while amount >= 999.5 && i < units.count - 1 {
+            amount /= 1000
+            i += 1
+        }
+        if i <= 1 || amount >= 10 {
+            return String(format: "%.0f %@", amount, units[i])
+        }
+        return String(format: "%.1f %@", amount, units[i])
+    }
 }
 
 public struct Rate: Sendable, Equatable {

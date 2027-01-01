@@ -84,3 +84,22 @@ func liveCore() async throws {
     #expect(selected.receivedData(since: prior, on: "group"))
     #expect(!selected.receivedData(since: prior, on: "direct"))
 }
+
+@Test func appBundleAndFormattingAndDashboards() {
+    let flow = Demo.snapshot(100).connections![0]
+    #expect(flow.appBundlePath == "/Applications/Safari.app")
+    #expect(Format.compactSpeed(0) == "0 B/s")
+    #expect(Format.compactSpeed(512) == "512 B/s")
+    #expect(Format.compactSpeed(1500) == "2 KB/s")
+    #expect(Format.compactSpeed(36_000) == "36 KB/s")
+    #expect(Format.compactSpeed(5_400_000) == "5.4 MB/s")
+    #expect(Format.compactSpeed(24_000_000) == "24 MB/s")
+    #expect(Format.bytes(1_500_000) == "1.5 MB")
+    #expect(
+        WebDashboard.zashboard.url(port: 19092, secret: "abc")?.absoluteString.contains("19092") == true)
+    #expect(
+        WebDashboard.metacubexd.url(port: 19092, secret: "abc")?.absoluteString.contains("abc") == true)
+    #expect(
+        WebDashboard.yacd.url(port: 19092, secret: "abc")?.absoluteString.contains("yacd") == true)
+    #expect(WebDashboard.local.url(port: 19092, secret: "abc")?.absoluteString == "http://127.0.0.1:19092/ui/")
+}

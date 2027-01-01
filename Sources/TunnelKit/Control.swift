@@ -32,8 +32,12 @@ public enum TunnelClient {
         try await withCheckedThrowingContinuation { continuation in
             let response = Response(connection, continuation)
             connection.remoteObjectInterface = NSXPCInterface(with: TunnelControl.self)
-            connection.invalidationHandler = { response.finish("", "服务不可用，请检查安装包与应用版本。") }
-            connection.interruptionHandler = { response.finish("", "特权服务连接中断。") }
+            connection.invalidationHandler = {
+                response.finish("", "TUN 后台助手连接失败，可能是版本或签名不一致，请点击「更新助手…」重新授权。")
+            }
+            connection.interruptionHandler = {
+                response.finish("", "TUN 后台助手连接中断，可能是版本或签名不一致，请点击「更新助手…」重新授权。")
+            }
             connection.resume()
             DispatchQueue.global().asyncAfter(deadline: .now() + 30) { [weak response] in
                 response?.finish("", "服务响应超时，请刷新状态。")

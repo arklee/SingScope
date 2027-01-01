@@ -5,56 +5,49 @@ import TunnelKit
 
 @testable import SingScope
 
-@Test func primaryAction() {
-    #expect(Phase.running.action == "停止 TUN")
-    #expect(Phase.recovering.action == "停止 TUN" && !Phase.recovering.busy)
-    #expect(Phase.install.action == "安装系统服务…")
-    #expect(Phase.missing.action == "导入配置…")
-    #expect(Phase.ready.action == "启动 TUN")
-    #expect(Phase.invalid.action == "检查配置")
-    #expect(Phase.starting.busy && Phase.stopping.busy)
+@Test func phaseLabelsAndActions() {
+    #expect(CorePhase.running.primaryTitle == "停止" && CorePhase.running.active)
+    #expect(CorePhase.ready.primaryTitle == "启动" && !CorePhase.ready.active)
+    #expect(CorePhase.missing.primaryTitle == "导入配置…")
+    #expect(CorePhase.starting.busy && CorePhase.stopping.busy)
 }
 
-@MainActor @Test func refreshWhileLoadingAndOffline() async throws {
+@MainActor @Test func readyWithoutHelperInstalled() async throws {
     let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
+    let suite = "SingScope.Test." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
     let store = ConfigStore(directory: directory, binary: URL(fileURLWithPath: "/bin/false"))
-    let missing = Model(store: store, installed: { false })
-    await missing.refresh()
-    #expect(missing.phase == .missing)
-    _ = try await store.editableFile()
-    await missing.refresh()
-    #expect(missing.phase == .install)
-    var calls = 0
     let model = Model(
-        store: store, installed: { true },
-        send: { _ in
-            calls += 1
-            try await Task.sleep(for: .milliseconds(40))
-            return ""
-        })
-    let initial = Task { await model.refresh() }
-    try await Task.sleep(for: .milliseconds(10))
+        store: store,
+        helperStatusProvider: { .notInstalled },
+        defaults: defaults)
     await model.refresh()
-    await initial.value
-    try await Task.sleep(for: .milliseconds(90))
-    #expect(model.phase == .ready && calls == 2)
+    #expect(model.phase == .missing)
+    #expect(model.helperStatus == .notInstalled)
+
+    _ = try await store.editableFile()
+    await model.refresh()
+    // Even without the privileged TUN helper installed, users can start immediately in system-proxy mode.
+    #expect(model.phase == .ready)
+    #expect(model.hasConfig)
+    #expect(model.modeBadge == "已停止")
 }
 
-@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["SINGSCOPE_WINDOW_PORT"] != nil))
-func windowSampling() async throws {
-    let port = try #require(UInt16(ProcessInfo.processInfo.environment["SINGSCOPE_WINDOW_PORT"] ?? ""))
-    let model = Model(installed: { true }, send: { _ in "OK" })
-    model.visible = true
-    model.attach(Controller(port: port, secret: "test"))
-    defer { model.detach() }
-    try await Task.sleep(for: .milliseconds(500))
-    #expect(model.frame != nil)
-    model.visible = false
-    try await Task.sleep(for: .milliseconds(2100))
-    #expect(model.rate?.down == 1024)
-    #expect(model.frame == nil && model.points.isEmpty)
-    model.visible = true
-    try await Task.sleep(for: .milliseconds(500))
-    #expect(model.frame != nil)
+@MainActor @Test func toggleSystemProxyAndDashboardSelection() async throws {
+    let suite = "SingScope.Test." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let model = Model(helperStatusProvider: { .ready }, defaults: defaults)
+    #expect(model.systemProxyEnabled == true)
+    #expect(model.tunEnabled == false)
+    model.setSystemProxy(false)
+    #expect(model.systemProxyEnabled == false)
+    model.setTUN(true)
+    #expect(model.tunEnabled == true)
+    model.selectedDashboard = .metacubexd
+    #expect(defaults.string(forKey: "singscope.webDashboard") == "metacubexd")
 }

@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
 
-/// Only config.json is active. Imports never write a rendered runtime configuration.
+/// Single-file config store for ~/Library/Application Support/SingScope/config.json.
+/// Syntax validation is always delegated to `sing-box check`.
 public actor ConfigStore {
     public static let shared = ConfigStore(
         directory: URL.applicationSupportDirectory.appending(path: "SingScope"),
@@ -27,47 +28,15 @@ public actor ConfigStore {
     }
 
     public struct Status: Sendable {
-        public let summary: String?
-        public let canRestore: Bool
         public let exists: Bool
+        public let canRestore: Bool
     }
 
-    // Never overwrite a previous migration or infer that an old mixed proxy
-    // config should become the TUN policy. Same-volume renames are atomic.
-    public func migrate() throws {
+    public func status() -> Status {
         let fm = FileManager.default
-        let old = directory.appending(path: "tun.json")
-        let backup = directory.appending(path: "tun.previous.json")
-        if fm.fileExists(atPath: directory.appending(path: "active.json").path) {
-            let legacy = Process()
-            legacy.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            legacy.arguments = ["print", "gui/\(getuid())/local.arkli.SingScope.core"]
-            legacy.standardOutput = FileHandle.nullDevice
-            legacy.standardError = FileHandle.nullDevice
-            try legacy.run()
-            legacy.waitUntilExit()
-            if legacy.terminationStatus == 0 {
-                throw TunnelError("旧版 SingScope 的本机代理仍在运行。请先用旧版停止它，再刷新状态。")
-            }
-        }
-        guard fm.fileExists(atPath: old.path) else { return }
-        _ = try read(old)
-        func move(_ from: URL, _ to: URL) throws {
-            guard renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0 else {
-                throw TunnelError("迁移失败，已有同名文件或目录不可写。请检查配置目录。")
-            }
-        }
-        let legacy = directory.appending(path: "config.legacy.json")
-        if fm.fileExists(atPath: file.path), fm.fileExists(atPath: legacy.path) {
-            throw TunnelError("已有 config.legacy.json，请先移走备份再刷新状态。")
-        }
-        if fm.fileExists(atPath: backup.path), !fm.fileExists(atPath: previous.path) {
-            try move(backup, previous)
-        }
-        if fm.fileExists(atPath: file.path) {
-            try move(file, legacy)
-        }
-        try move(old, file)
+        return Status(
+            exists: fm.fileExists(atPath: file.path),
+            canRestore: fm.fileExists(atPath: previous.path))
     }
 
     private func read(_ url: URL) throws -> Data {
@@ -86,13 +55,6 @@ public actor ConfigStore {
     private func existing() throws -> Data? {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         return try read(file)
-    }
-
-    public func status() -> Status {
-        let summary = try? TunnelProfile.prepare(read(file), secret: "preview").summary
-        return Status(
-            summary: summary, canRestore: FileManager.default.fileExists(atPath: previous.path),
-            exists: FileManager.default.fileExists(atPath: file.path))
     }
 
     private func write(_ data: Data, to target: URL, replace: Bool) throws {
@@ -122,31 +84,29 @@ public actor ConfigStore {
         return file
     }
 
-    public func checked() throws -> (raw: Data, plan: TunnelProfile.Prepared) {
-        guard let data = try existing() else { throw TunnelError("请先导入或创建配置。") }
-        return (data, try verify(data))
+    public func checked(options: TunnelProfile.RuntimeOptions) throws -> (raw: Data, plan: TunnelProfile.Prepared) {
+        guard let data = try existing() else { throw TunnelError("请先导入或创建 config.json。") }
+        let plan = try verify(data, options: options)
+        return (data, plan)
     }
 
-    private func verify(_ data: Data) throws -> TunnelProfile.Prepared {
-        let plan = try TunnelProfile.prepare(data, secret: UUID().uuidString)
+    private func verify(_ data: Data, options: TunnelProfile.RuntimeOptions) throws -> TunnelProfile.Prepared {
+        let plan = try TunnelProfile.prepare(data, options: options)
         try CoreCheck.validate(plan.config, binary: binary, directory: directory)
         return plan
     }
 
-    public func preview(source: URL?) throws -> Candidate {
+    public func preview(source: URL?, options: TunnelProfile.RuntimeOptions) throws -> Candidate {
         let original = try existing()
         let incoming = try read(source ?? previous)
-        let (_, ignored) = try TunnelProfile.source(incoming)
-        let plan = try verify(incoming)
-        var lines = [plan.summary]
-        if !ignored.isEmpty { lines.append("保留原文，运行时由应用接管 " + ignored.joined(separator: "、")) }
-        if plan.insecureTLS { lines.append("注意：有出站关闭了 TLS 证书校验。") }
-        if let original, let old = try? TunnelProfile.prepare(original, secret: "preview") {
-            lines.append("当前配置 · " + old.summary)
-        }
+        let plan = try verify(incoming, options: options)
+        let modeNote = plan.tunEnabled ? "已通过 sing-box 检查（含 TUN 与本机代理）" : "已通过 sing-box 检查（本机代理 \(plan.mixedPort)）"
+        let summary = source == nil ? "恢复 config.previous.json · \(modeNote)" : "导入配置 · \(modeNote)"
         return Candidate(
-            summary: lines.joined(separator: "\n"), restoring: source == nil,
-            original: original, replacement: incoming)
+            summary: summary,
+            restoring: source == nil,
+            original: original,
+            replacement: incoming)
     }
 
     public func save(_ candidate: Candidate) throws {
