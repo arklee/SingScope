@@ -21,19 +21,12 @@ public enum TunnelProfile {
 
     typealias Object = [String: Any]
 
-    public struct Probe: Sendable {
-        public let url: URL
-        public let final: String
-        public let direct: String
-    }
-
     public static func render(_ data: Data, secret: String) throws -> Data {
         try prepare(data, secret: secret).config
     }
 
     public struct Prepared: Sendable {
         public let config: Data
-        public let probe: Probe?
         public let final: String
         public let kind: String
         public let ruleCount: Int
@@ -47,14 +40,18 @@ public enum TunnelProfile {
             return "\(mode) · \(outboundCount) 个出站 · \(ruleCount) 条路由规则 · \(dnsCount) 个 DNS"
         }
 
-        fileprivate let trial: Data
-        public func localTrial() throws -> Data { trial }
     }
 
     // Only strip the settings we actually replace. All policy fields, including
     // rule_set, are passed to sing-box without a second schema in Swift.
     static func source(_ data: Data) throws -> (Object, [String]) {
-        guard data.count <= limit, var root = try JSONSerialization.jsonObject(with: data) as? Object else {
+        guard data.count <= limit, data.count > 0 else { throw TunnelError("请提供 JSON 对象，最大 8 MB。") }
+        let object: Any
+        do { object = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) } catch {
+            throw TunnelError(
+                (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String ?? "JSON 格式错误。")
+        }
+        guard var root = object as? Object else {
             throw TunnelError("请提供 JSON 对象，最大 8 MB。")
         }
         var managed: [String] = []
@@ -83,34 +80,7 @@ public enum TunnelProfile {
         let final = route["final"] as? String ?? all.first?["tag"] as? String ?? ""
         let kind = all.first(where: { $0["tag"] as? String == final })?["type"] as? String ?? "auto"
         let dns = root["dns"] as? Object
-        let recovery = root.removeValue(forKey: "recovery_url")
         if route["find_process"] == nil { route["find_process"] = true }
-        root["route"] = route
-        root["inbounds"] = [
-            ["type": "mixed", "tag": "_singscope_trial", "listen": "127.0.0.1", "listen_port": 17890]
-                as Object
-        ]
-        let trial = try JSONSerialization.data(
-            withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
-
-        var outputs = nodes
-        var probe: Probe?
-        if let raw = recovery {
-            guard let text = raw as? String, text.utf8.count <= 1024,
-                let url = URL(string: text), url.scheme == "https", let host = url.host, !host.isEmpty,
-                url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-                !final.isEmpty, !final.contains("/"), final != ".", final != ".."
-            else {
-                throw TunnelError("recovery_url 需要 HTTPS 地址，不能包含凭据、参数或片段。出站名不能含斜线。")
-            }
-            let direct = "_singscope_direct_probe"
-            guard !outputs.contains(where: { $0["tag"] as? String == direct }) else {
-                throw TunnelError("出站名与恢复检测保留名称冲突。")
-            }
-            outputs.append(["type": "direct", "tag": direct])
-            root["outbounds"] = outputs
-            probe = Probe(url: url, final: final, direct: direct)
-        }
         let tun: Object = [
             "type": "tun", "tag": "tun-in", "address": [address + "/30", address6 + "/126"],
             "mtu": 1400, "auto_route": true, "dns_mode": "disabled",
@@ -128,9 +98,9 @@ public enum TunnelProfile {
         return Prepared(
             config: try JSONSerialization.data(
                 withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]),
-            probe: probe, final: final, kind: kind, ruleCount: (route["rules"] as? [Object])?.count ?? 0,
+            final: final, kind: kind, ruleCount: (route["rules"] as? [Object])?.count ?? 0,
             dnsCount: (dns?["servers"] as? [Object])?.count ?? 0, outboundCount: nodes.count,
-            insecureTLS: nodes.contains { ($0["tls"] as? Object)?["insecure"] as? Bool == true }, trial: trial
+            insecureTLS: nodes.contains { ($0["tls"] as? Object)?["insecure"] as? Bool == true }
         )
     }
 }

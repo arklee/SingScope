@@ -9,6 +9,7 @@ public enum TunnelID {
 
 // No shell commands, executable names, paths, or arbitrary launch options.
 @objc public protocol TunnelControl {
+    func recentLog(reply: @escaping @Sendable (String, String) -> Void)
     func diagnostics(reply: @escaping @Sendable (String, String) -> Void)
     func status(reply: @escaping @Sendable (String, String) -> Void)
     func start(_ profile: Data, reply: @escaping @Sendable (String, String) -> Void)
@@ -16,7 +17,7 @@ public enum TunnelID {
 }
 
 public enum TunnelCommand: Sendable {
-    case status, diagnostics
+    case status, diagnostics, recentLog
     case start(Data)
     case stop
 }
@@ -46,6 +47,7 @@ public enum TunnelClient {
             }
             let reply: @Sendable (String, String) -> Void = { response.finish($0, $1) }
             switch command {
+            case .recentLog: helper.recentLog(reply: reply)
             case .diagnostics: helper.diagnostics(reply: reply)
             case .status: helper.status(reply: reply)
             case .start(let data): helper.start(data, reply: reply)
@@ -78,29 +80,80 @@ public enum TunnelClient {
     }
 }
 
+/// Drain continuously so a verbose core cannot stall on a full pipe.
+/// A single launch owns its capture, including any trailing output after exit.
+public final class CoreOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let finished = DispatchGroup()
+    private let pipe = Pipe()
+
+    public init(_ process: Process) {
+        process.standardError = pipe
+        process.standardOutput = pipe
+    }
+
+    public func read() {
+        finished.enter()
+        DispatchQueue.global(qos: .utility).async { [self] in
+            defer { finished.leave() }
+            let input = pipe.fileHandleForReading
+            while true {
+                let chunk = input.availableData
+                if chunk.isEmpty { return }
+                lock.withLock {
+                    data.append(chunk)
+                    if data.count > 32768 { data.removeFirst(data.count - 32768) }
+                }
+            }
+        }
+    }
+
+    public func text(afterExit: Bool = false, limit: Int = 32768) -> String {
+        if afterExit { _ = finished.wait(timeout: .now() + 0.5) }
+        return lock.withLock {
+            String(decoding: data.suffix(limit), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
 public enum CoreCheck {
-    public static func validate(_ config: Data, binary: URL, directory: URL? = nil) throws {
+    public static func environment(owner: uid_t?) -> [String: String] {
+        var env = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty"]
+        // Use the CLI's native filemanager for owner-aware log and cache creation.
+        if let owner, let account = getpwuid(owner) {
+            env["SUDO_UID"] = String(owner)
+            env["SUDO_GID"] = String(account.pointee.pw_gid)
+        }
+        return env
+    }
+
+    public static func validate(_ config: Data, binary: URL, directory: URL? = nil, owner: uid_t? = nil) throws
+    {
         let proc = Process()
         proc.executableURL = binary
-        proc.arguments = ["check", "-c", "stdin"]
-        proc.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty"]
+        proc.arguments = ["check", "--disable-color", "-c", "stdin"]
+        proc.environment = environment(owner: owner)
         proc.currentDirectoryURL = directory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        try feed(config, to: proc)
+        let output = CoreOutput(proc)
+        try feed(config, to: proc, output: output)
         let end = ContinuousClock.now + .seconds(6)
         while proc.isRunning && ContinuousClock.now < end { Thread.sleep(forTimeInterval: 0.03) }
         if proc.isRunning {
             kill(proc.processIdentifier, SIGKILL)
             throw TunnelError("内核检查超时。")
         }
-        guard proc.terminationStatus == 0 else { throw TunnelError("sing-box 检查未通过，请检查出站和规则。") }
+        guard proc.terminationStatus == 0 else {
+            let detail = output.text(afterExit: true, limit: 2048)
+            throw TunnelError(detail.isEmpty ? "sing-box 检查未通过。" : detail)
+        }
     }
 
-    public static func feed(_ config: Data, to proc: Process) throws {
+    public static func feed(_ config: Data, to proc: Process, output: CoreOutput? = nil) throws {
         let input = Pipe()
         proc.standardInput = input
         try proc.run()
+        output?.read()
         let writer = input.fileHandleForWriting
         defer { try? writer.close() }
         do { try writer.write(contentsOf: config) } catch {

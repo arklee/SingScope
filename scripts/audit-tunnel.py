@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert (payload / "sing-box").read_bytes() == (app / "Contents/Helpers/sing-box").read_bytes()
     for executable in ("TunnelDaemon", "sing-box"):
         run("codesign", "--verify", "--strict", payload / executable)
-    run("codesign", "--verify", "--deep", "--strict", "-R=identifier \"local.arkli.SingScope\" and cdhash H\"" + digest + "\"", app)
+    match = 'certificate leaf =' if digest.startswith("leaf-") else 'cdhash'
+    requirement = f'identifier "local.arkli.SingScope" and {match} H"{digest[-40:]}"'
+    run("codesign", "--verify", "--deep", "--strict", "-R=" + requirement, app)
     assert subprocess.run([payload / "TunnelDaemon", uid, digest], timeout=3).returncode == 77
     print("OK: installer scripts, job, matching client, binaries, non-root refusal")

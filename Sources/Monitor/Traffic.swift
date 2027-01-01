@@ -34,7 +34,7 @@ public struct Flow: Decodable, Sendable, Identifiable {
     public var ip: String { metadata.destinationIP ?? "" }
     public var host: String { metadata.host ?? "" }
     public var target: String { !host.isEmpty ? host : ip.isEmpty ? "未知目标" : ip }
-    public var outbound: String { chains?.joined(separator: " → ") ?? "" }
+    public var outbound: String { chains?.reversed().joined(separator: " → ") ?? "" }
 }
 
 public struct Rate: Sendable, Equatable {
@@ -47,7 +47,10 @@ public struct Rate: Sendable, Equatable {
 }
 
 public enum Dimension: String, CaseIterable, Sendable {
-    case app = "应用", host = "域名", ip = "IP", connection = "连接"
+    case app = "应用"
+    case host = "域名"
+    case ip = "IP"
+    case connection = "连接"
 }
 
 public struct Row: Identifiable, Sendable {
@@ -59,20 +62,26 @@ public struct Row: Identifiable, Sendable {
 }
 
 public struct Frame: Sendable {
+    public let id = UUID()
     public let snapshot: Snapshot
     public let rate: Rate
     let speeds: [String: Rate]
     public func rows(_ by: Dimension, query: String = "", totals: Bool = false) -> [Row] {
         var groups: [String: Row] = [:]
         for flow in snapshot.connections ?? [] {
-            if !query.isEmpty && ![flow.app, flow.host, flow.ip, flow.outbound, flow.metadata.processPath ?? ""]
-                .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { continue }
-            let name = switch by {
-            case .app: flow.app
-            case .host: flow.host.isEmpty ? "无域名" : flow.host
-            case .ip: flow.ip.isEmpty ? "无 IP" : flow.ip
-            case .connection: flow.target
+            if !query.isEmpty
+                && ![flow.app, flow.host, flow.ip, flow.outbound, flow.metadata.processPath ?? ""]
+                    .contains(where: { $0.localizedCaseInsensitiveContains(query) })
+            {
+                continue
             }
+            let name =
+                switch by {
+                case .app: flow.app
+                case .host: flow.host.isEmpty ? "无域名" : flow.host
+                case .ip: flow.ip.isEmpty ? "无 IP" : flow.ip
+                case .connection: flow.target
+                }
             let key = by == .connection ? flow.id : name
             var row = groups.removeValue(forKey: key) ?? Row(id: key, name: name)
             row.flows.append(flow)
@@ -85,7 +94,11 @@ public struct Frame: Sendable {
         return groups.values.sorted {
             let a = totals ? $0.downloaded + $0.uploaded : $0.rate.down + $0.rate.up
             let b = totals ? $1.downloaded + $1.uploaded : $1.rate.down + $1.rate.up
-            return a == b ? $0.id < $1.id : a > b
+            if a != b { return a > b }
+            let lhs = $0.downloaded + $0.uploaded
+            let rhs = $1.downloaded + $1.uploaded
+            if lhs != rhs { return lhs > rhs }
+            return $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name
         }
     }
 }
@@ -96,7 +109,8 @@ public struct Meter: Sendable {
     public mutating func sample(_ next: Snapshot, at time: Double) -> Frame {
         defer { previous = (next, time) }
         guard let (old, last) = previous, time > last, time - last < 4,
-              next.downloadTotal >= old.downloadTotal, next.uploadTotal >= old.uploadTotal else {
+            next.downloadTotal >= old.downloadTotal, next.uploadTotal >= old.uploadTotal
+        else {
             return Frame(snapshot: next, rate: Rate(), speeds: [:])
         }
         let dt = time - last
@@ -104,27 +118,37 @@ public struct Meter: Sendable {
         var speeds: [String: Rate] = [:]
         for flow in next.connections ?? [] {
             let prior = index[flow.id]
-            speeds[flow.id] = Rate(flow.download - (prior?.download ?? 0), flow.upload - (prior?.upload ?? 0), dt)
+            speeds[flow.id] = Rate(
+                flow.download - (prior?.download ?? 0), flow.upload - (prior?.upload ?? 0), dt)
         }
-        return Frame(snapshot: next, rate: Rate(next.downloadTotal - old.downloadTotal,
-                                                next.uploadTotal - old.uploadTotal, dt), speeds: speeds)
+        return Frame(
+            snapshot: next,
+            rate: Rate(
+                next.downloadTotal - old.downloadTotal,
+                next.uploadTotal - old.uploadTotal, dt), speeds: speeds)
     }
 }
 
 public enum Demo {
     public static func snapshot(_ tick: Int) -> Snapshot {
-        let specs = [("Safari", "video.example", 5600000), ("Xcode", "packages.example", 1800000),
-                     ("Safari", "static.example", 610000), ("Terminal", "git.example", 230000),
-                     ("Mail", "mail.example", 42000), ("Music", "audio.example", 140000)]
+        let specs = [
+            ("Safari", "video.example", 5_600_000), ("Xcode", "packages.example", 1_800_000),
+            ("Safari", "static.example", 610000), ("Terminal", "git.example", 230000),
+            ("Mail", "mail.example", 42000), ("Music", "audio.example", 140000),
+        ]
         let flows = specs.enumerated().map { i, spec in
-            let t = Double(tick), offset = Double(i)
+            let t = Double(tick)
+            let offset = Double(i)
             let bytes = Double(spec.2) * (t + 2.8 * sin(t / 4 + offset) + 0.18 * sin(t * 1.5 + offset))
-            let info = Flow.Metadata(host: spec.1, destinationIP: "192.0.2.\(i+1)", destinationPort: "443",
-                                     processPath: "/Applications/\(spec.0).app/Contents/MacOS/\(spec.0)", network: "tcp")
-            return Flow(id: String(i), metadata: info, download: Int64(bytes), upload: Int64(bytes / Double(5 + i)),
-                        chains: [i % 3 == 1 ? "direct" : "proxy"], rule: "示例规则")
+            let info = Flow.Metadata(
+                host: spec.1, destinationIP: "192.0.2.\(i+1)", destinationPort: "443",
+                processPath: "/Applications/\(spec.0).app/Contents/MacOS/\(spec.0)", network: "tcp")
+            return Flow(
+                id: String(i), metadata: info, download: Int64(bytes), upload: Int64(bytes / Double(5 + i)),
+                chains: [i % 3 == 1 ? "direct" : "proxy"], rule: "示例规则")
         }
-        return Snapshot(downloadTotal: flows.reduce(0) { $0 + $1.download },
-                        uploadTotal: flows.reduce(0) { $0 + $1.upload }, connections: flows)
+        return Snapshot(
+            downloadTotal: flows.reduce(0) { $0 + $1.download },
+            uploadTotal: flows.reduce(0) { $0 + $1.upload }, connections: flows)
     }
 }

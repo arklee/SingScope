@@ -51,42 +51,48 @@ public struct Controller: Sendable, Equatable {
         (try? await fetch("/connections", method: "DELETE")) != nil
     }
 
-    public func resolves(_ host: String) async -> Bool {
-        func query(_ type: String) async -> Bool {
-            guard let data = try? await fetch("/dns/query", query: ["name": host, "type": type]),
-                let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                result["Status"] as? Int == 0, let answers = result["Answer"] as? [[String: Any]]
-            else { return false }
-            return answers.contains { ($0["type"] as? Int) == (type == "A" ? 1 : 28) }
-        }
-        if await query("A") { return true }
-        return await query("AAAA")
+    public func closeConnection(_ id: String) async throws {
+        guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
+        _ = try await fetch("/connections/" + id, method: "DELETE")
     }
 
-    public func reachable(_ tag: String, url: URL) async -> Bool {
-        guard url.scheme == "https", !tag.isEmpty, !tag.contains("/"), tag != ".", tag != ".." else {
-            return false
+    private static let stream: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 5
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: LocalOnly(), delegateQueue: nil)
+    }()
+
+    public func traffic(_ update: @Sendable (Rate) async -> Bool) async throws {
+        struct Tick: Decodable { let up, down: Int64 }
+        let (bytes, response) = try await Self.stream.bytes(for: request("/traffic"))
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let tick = try JSONDecoder().decode(Tick.self, from: Data(line.utf8))
+            if !(await update(Rate(tick.down, tick.up, 1))) { return }
         }
-        return
-            (try? await fetch(
-                "/proxies/" + tag + "/delay",
-                query: ["url": url.absoluteString, "timeout": "2400"])) != nil
+        throw URLError(.networkConnectionLost)
     }
 
-    private func fetch(_ path: String, method: String = "GET", query: [String: String] = [:]) async throws
-        -> Data
-    {
+    private func request(_ path: String, method: String = "GET") throws -> URLRequest {
         var parts = URLComponents()
         parts.scheme = "http"
         parts.host = "127.0.0.1"
         parts.port = Int(port)
         parts.path = path
-        if !query.isEmpty { parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         guard let url = parts.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = method
         if !secret.isEmpty { request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await Self.session.data(for: request)
+        return request
+    }
+
+    private func fetch(_ path: String, method: String = "GET") async throws -> Data {
+        let (data, response) = try await Self.session.data(for: request(path, method: method))
         guard (response as? HTTPURLResponse)?.statusCode == (method == "DELETE" ? 204 : 200) else {
             throw URLError(.badServerResponse)
         }

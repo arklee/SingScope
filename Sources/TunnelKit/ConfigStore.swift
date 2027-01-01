@@ -1,18 +1,18 @@
 import Darwin
 import Foundation
 
-/// A single editable source for both managed modes. Never runs a proxy.
-public actor ProfileStore {
-    public static let shared = ProfileStore(
+/// Only config.json is active. Imports never write a rendered runtime configuration.
+public actor ConfigStore {
+    public static let shared = ConfigStore(
         directory: URL.applicationSupportDirectory.appending(path: "SingScope"),
         binary: Bundle.main.bundleURL.appending(path: "Contents/Helpers/sing-box"))
 
     private let directory: URL
     private let binary: URL
-    private var file: URL { directory.appending(path: "tun.json") }
-    private var previous: URL { directory.appending(path: "tun.previous.json") }
+    private var file: URL { directory.appending(path: "config.json") }
+    private var previous: URL { directory.appending(path: "config.previous.json") }
 
-    init(directory: URL, binary: URL) {
+    public init(directory: URL, binary: URL) {
         self.directory = directory
         self.binary = binary
     }
@@ -27,8 +27,47 @@ public actor ProfileStore {
     }
 
     public struct Status: Sendable {
-        public let summary: String
+        public let summary: String?
         public let canRestore: Bool
+        public let exists: Bool
+    }
+
+    // Never overwrite a previous migration or infer that an old mixed proxy
+    // config should become the TUN policy. Same-volume renames are atomic.
+    public func migrate() throws {
+        let fm = FileManager.default
+        let old = directory.appending(path: "tun.json")
+        let backup = directory.appending(path: "tun.previous.json")
+        if fm.fileExists(atPath: directory.appending(path: "active.json").path) {
+            let legacy = Process()
+            legacy.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            legacy.arguments = ["print", "gui/\(getuid())/local.arkli.SingScope.core"]
+            legacy.standardOutput = FileHandle.nullDevice
+            legacy.standardError = FileHandle.nullDevice
+            try legacy.run()
+            legacy.waitUntilExit()
+            if legacy.terminationStatus == 0 {
+                throw TunnelError("旧版 SingScope 的本机代理仍在运行。请先用旧版停止它，再刷新状态。")
+            }
+        }
+        guard fm.fileExists(atPath: old.path) else { return }
+        _ = try read(old)
+        func move(_ from: URL, _ to: URL) throws {
+            guard renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw TunnelError("迁移失败，已有同名文件或目录不可写。请检查配置目录。")
+            }
+        }
+        let legacy = directory.appending(path: "config.legacy.json")
+        if fm.fileExists(atPath: file.path), fm.fileExists(atPath: legacy.path) {
+            throw TunnelError("已有 config.legacy.json，请先移走备份再刷新状态。")
+        }
+        if fm.fileExists(atPath: backup.path), !fm.fileExists(atPath: previous.path) {
+            try move(backup, previous)
+        }
+        if fm.fileExists(atPath: file.path) {
+            try move(file, legacy)
+        }
+        try move(old, file)
     }
 
     private func read(_ url: URL) throws -> Data {
@@ -50,17 +89,10 @@ public actor ProfileStore {
     }
 
     public func status() -> Status {
-        let summary: String
-        do {
-            if let raw = try existing() {
-                summary = try TunnelProfile.prepare(raw, secret: "preview").summary
-            } else {
-                summary = "尚未导入 · 可选择 JSON 或编辑直连示例"
-            }
-        } catch {
-            summary = "配置无法解析，请点「检查」查看原因"
-        }
-        return Status(summary: summary, canRestore: FileManager.default.fileExists(atPath: previous.path))
+        let summary = try? TunnelProfile.prepare(read(file), secret: "preview").summary
+        return Status(
+            summary: summary, canRestore: FileManager.default.fileExists(atPath: previous.path),
+            exists: FileManager.default.fileExists(atPath: file.path))
     }
 
     private func write(_ data: Data, to target: URL, replace: Bool) throws {
@@ -91,41 +123,30 @@ public actor ProfileStore {
     }
 
     public func checked() throws -> (raw: Data, plan: TunnelProfile.Prepared) {
-        let data = try read(editableFile())
+        guard let data = try existing() else { throw TunnelError("请先导入或创建配置。") }
         return (data, try verify(data))
     }
 
     private func verify(_ data: Data) throws -> TunnelProfile.Prepared {
         let plan = try TunnelProfile.prepare(data, secret: UUID().uuidString)
         try CoreCheck.validate(plan.config, binary: binary, directory: directory)
-        try CoreCheck.validate(plan.localTrial(), binary: binary, directory: directory)
         return plan
-    }
-
-    static func normalize(_ data: Data) throws -> (Data, [String]) {
-        let (root, ignored) = try TunnelProfile.source(data)
-        if ignored.isEmpty { return (data, []) }
-        return (
-            try JSONSerialization.data(
-                withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes]), ignored
-        )
     }
 
     public func preview(source: URL?) throws -> Candidate {
         let original = try existing()
         let incoming = try read(source ?? previous)
-        let (replacement, ignored) = try Self.normalize(incoming)
-        let plan = try verify(replacement)
+        let (_, ignored) = try TunnelProfile.source(incoming)
+        let plan = try verify(incoming)
         var lines = [plan.summary]
-        if !ignored.isEmpty { lines.append("由应用生成，不导入 " + ignored.joined(separator: "、")) }
-        if plan.probe != nil { lines.append("已配置 HTTPS 探测，失败时会直连探测站点。") }
+        if !ignored.isEmpty { lines.append("保留原文，运行时由应用接管 " + ignored.joined(separator: "、")) }
         if plan.insecureTLS { lines.append("注意：有出站关闭了 TLS 证书校验。") }
         if let original, let old = try? TunnelProfile.prepare(original, secret: "preview") {
             lines.append("当前配置 · " + old.summary)
         }
         return Candidate(
             summary: lines.joined(separator: "\n"), restoring: source == nil,
-            original: original, replacement: replacement)
+            original: original, replacement: incoming)
     }
 
     public func save(_ candidate: Candidate) throws {

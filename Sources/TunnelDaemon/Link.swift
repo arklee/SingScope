@@ -11,9 +11,12 @@ final class LinkMonitor {
 
     private final class Revision: @unchecked Sendable {
         let lock = NSLock()
+        private var changes = 0
+        var generation: Int { lock.withLock { changes } }
         private var counts: [String: Int] = [:]
         func bump(_ keys: [String]) {
             lock.withLock {
+                changes &+= 1
                 for key in keys {
                     let components = key.split(separator: "/")
                     guard components.count == 5 else { continue }
@@ -45,7 +48,10 @@ final class LinkMonitor {
             }, &context)
         if let store {
             // Catch quick down/up and roaming even when the DHCP lease is unchanged.
-            let patterns = ["State:/Network/Interface/en[0-9]+/Link$"]
+            let patterns = [
+                "State:/Network/Interface/en[0-9]+/Link$", "State:/Network/Global/IPv[46]$",
+                "State:/Network/Interface/utun[0-9]+/IPv[46]$",
+            ]
             SCDynamicStoreSetNotificationKeys(store, nil, patterns as CFArray)
             SCDynamicStoreSetDispatchQueue(store, DispatchQueue(label: "SingScope.network"))
         }
@@ -53,6 +59,7 @@ final class LinkMonitor {
 
     deinit { if let store { SCDynamicStoreSetDispatchQueue(store, nil) } }
 
+    var generation: Int { revision.generation }
     var time: Double { seconds(continuous.duration(to: .now)) }
     var uptime: Double { seconds(awake.duration(to: .now)) }
 
@@ -82,7 +89,6 @@ final class LinkMonitor {
             ]
         }
         guard !fields.isEmpty else { return nil }
-        fields += values("Global/DNS")["ServerAddresses"] as? [String] ?? []
         return fields.joined(separator: "|")
     }
 }

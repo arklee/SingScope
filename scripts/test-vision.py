@@ -1,4 +1,4 @@
-"""Exercise the trial profile with synthetic VLESS Vision credentials on loopback only."""
+"""Exercise the test-only mixed inbound with synthetic VLESS Vision credentials on loopback only."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json, os, socket, subprocess, tempfile, threading, uuid
 from pathlib import Path
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer((host, 0), Endpo
     Path(temp, "server.json").write_text(json.dumps(config))
     proc = subprocess.Popen([binary, "run", "-c", "server.json"], cwd=temp)
     try:
-        subprocess.run(["swift", "test", "--filter", "visionTrial"], cwd=root, check=True, timeout=90,
+        subprocess.run(["swift", "test", "--filter", "visionLoopback"], cwd=root, check=True, timeout=90,
                        env=dict(os.environ, SINGBOX_BIN=str(binary), SINGSCOPE_VISION_ID=uid,
                                 SINGSCOPE_VISION_PORTS=f"{server},{client},{target.server_port}"))
         assert proc.poll() is None

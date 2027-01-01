@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+
 @testable import Monitor
 
 @Test func sampling() {
@@ -42,6 +43,10 @@ func liveCore() async throws {
     let port = try #require(UInt16(env["SINGSCOPE_TEST_PORT"] ?? ""))
     let api = Controller(port: port, secret: try #require(env["SINGSCOPE_TEST_SECRET"]))
     #expect(await api.alive())
+    try await api.traffic { rate in
+        #expect(rate.down > 0)
+        return false
+    }
     let before = try await api.read()
     try await Task.sleep(for: .milliseconds(600))
     let after = try await api.read()
@@ -49,6 +54,10 @@ func liveCore() async throws {
     #expect(after.connections?.first?.ip == "127.0.0.1")
     #expect(after.connections?.first?.chains?.contains("direct") == true)
     #expect(await api.receivingTraffic(on: "direct"))
+    let id = try #require(after.connections?.first?.id)
+    try await api.closeConnection(id)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await (api.read().connections ?? []).isEmpty)
     #expect(await api.resetConnections())
     try await Task.sleep(for: .milliseconds(200))
     #expect(try await (api.read().connections ?? []).isEmpty)
@@ -61,12 +70,17 @@ func liveCore() async throws {
     let later = Demo.snapshot(101)
     #expect(later.receivedData(since: prior, on: "proxy"))
     #expect(!later.receivedData(since: later, on: "proxy"))
-    let directOnly = Snapshot(downloadTotal: later.downloadTotal, uploadTotal: 0,
-                              connections: later.connections?.filter { $0.outbound == "direct" })
+    let directOnly = Snapshot(
+        downloadTotal: later.downloadTotal, uploadTotal: 0,
+        connections: later.connections?.filter { $0.outbound == "direct" })
     #expect(!directOnly.receivedData(since: prior, on: "proxy"))
     #expect(directOnly.receivedData(since: prior, on: "direct"))
-    let selected = try JSONDecoder().decode(Snapshot.self, from: Data(
-        #"{"downloadTotal":8,"uploadTotal":0,"connections":[{"id":"s","metadata":{},"download":8,"upload":0,"chains":["direct","group"]}]}"#.utf8))
+    let selected = try JSONDecoder().decode(
+        Snapshot.self,
+        from: Data(
+            #"{"downloadTotal":8,"uploadTotal":0,"connections":[{"id":"s","metadata":{},"download":8,"upload":0,"chains":["direct","group"]}]}"#
+                .utf8))
+    #expect(selected.connections?.first?.outbound == "group → direct")
     #expect(selected.receivedData(since: prior, on: "group"))
     #expect(!selected.receivedData(since: prior, on: "direct"))
 }

@@ -31,7 +31,8 @@ private let binary = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"]
         """.utf8)
     let plan = try TunnelProfile.prepare(raw, secret: "test")
     #expect(plan.ruleCount == 4 && plan.dnsCount == 2)
-    for bytes in [plan.config, try plan.localTrial()] {
+    do {
+        let bytes = plan.config
         let doc = try #require(JSONSerialization.jsonObject(with: bytes) as? Object)
         let route = try #require(doc["route"] as? Object)
         #expect((route["rules"] as? [Object])?.count == 4)
@@ -54,10 +55,11 @@ private let binary = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"]
            "rules":[{"rule_set":"sample","action":"route","outbound":"direct"}]}}
         """.utf8)
     let original = try #require(JSONSerialization.jsonObject(with: data) as? Object)
-    let (normalized, removed) = try ProfileStore.normalize(data)
+    let (_, removed) = try TunnelProfile.source(data)
     #expect(removed == ["experimental.clash_api.secret"])
-    let prepared = try TunnelProfile.prepare(normalized, secret: "new")
-    for bytes in [prepared.config, try prepared.localTrial()] {
+    let prepared = try TunnelProfile.prepare(data, secret: "new")
+    do {
+        let bytes = prepared.config
         let generated = try #require(JSONSerialization.jsonObject(with: bytes) as? Object)
         for key in ["route", "log", "dns", "outbounds"] {
             #expect((original[key] as? NSObject)?.isEqual(generated[key]) == true)
@@ -73,14 +75,14 @@ func nativeRuleFilesRelativeToProfile() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let store = ProfileStore(directory: dir, binary: URL(fileURLWithPath: try #require(binary)))
+    let store = ConfigStore(directory: dir, binary: URL(fileURLWithPath: try #require(binary)))
     let raw = Data(
         """
         {"outbounds":[{"type":"direct","tag":"direct"}],"route":{
          "rule_set":[{"type":"local","tag":"test-domain","format":"source","path":"sites.json"}],
          "rules":[{"rule_set":"test-domain","outbound":"direct"}]}}
         """.utf8)
-    try raw.write(to: dir.appending(path: "tun.json"))
+    try raw.write(to: dir.appending(path: "config.json"))
     await #expect(throws: TunnelError.self) { try await store.checked() }
     try Data(#"{"version":3,"rules":[{"domain_suffix":"example.org"}]}"#.utf8)
         .write(to: dir.appending(path: "sites.json"))
@@ -95,10 +97,10 @@ func previewSaveRestoreAndRejectStale() async throws {
     let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: dir) }
-    let store = ProfileStore(directory: dir, binary: URL(fileURLWithPath: try #require(binary)))
+    let store = ConfigStore(directory: dir, binary: URL(fileURLWithPath: try #require(binary)))
     let source = dir.appending(path: "selected.json")
-    let target = dir.appending(path: "tun.json")
-    let backup = dir.appending(path: "tun.previous.json")
+    let target = dir.appending(path: "config.json")
+    let backup = dir.appending(path: "config.previous.json")
     let full = Data(
         """
         {"inbounds":[{"type":"mixed","listen":"0.0.0.0"}],"experimental":{"clash_api":{"secret":"not-imported"}},
@@ -115,7 +117,7 @@ func previewSaveRestoreAndRejectStale() async throws {
     let imported = try Data(contentsOf: target)
     #expect(imported != single)
     let doc = try #require(JSONSerialization.jsonObject(with: imported) as? Object)
-    #expect(doc["inbounds"] == nil && doc["experimental"] == nil)
+    #expect(imported == full)
     #expect((doc["route"] as? Object)?["auto_detect_interface"] as? Bool == false)
     #expect(try await store.checked().plan.final == "one")
     let stale = try await store.preview(source: source)
@@ -142,4 +144,50 @@ func previewSaveRestoreAndRejectStale() async throws {
         #expect(try Data(contentsOf: target) == TunnelProfile.example)
         #expect(try Data(contentsOf: backup) == single)
     }
+}
+
+@Test func migrateOnceWithoutOverwriting() async throws {
+    let fm = FileManager.default
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let store = ConfigStore(directory: dir, binary: URL(fileURLWithPath: "/bin/false"))
+    let file = dir.appending(path: "config.json")
+    let old = dir.appending(path: "tun.json")
+    let prior = dir.appending(path: "config.legacy.json")
+    await #expect(throws: TunnelError.self) { try await store.checked() }
+    #expect(!fm.fileExists(atPath: file.path))
+    try single.write(to: old)
+    try TunnelProfile.example.write(to: file)
+    try Data("existing".utf8).write(to: prior)
+    await #expect(throws: TunnelError.self) { try await store.migrate() }
+    #expect(try Data(contentsOf: old) == single)
+    #expect(try Data(contentsOf: file) == TunnelProfile.example)
+    try fm.removeItem(at: prior)
+    try single.write(to: dir.appending(path: "tun.previous.json"))
+    try await store.migrate()
+    try await store.migrate()
+    #expect(try Data(contentsOf: file) == single)
+    #expect(try Data(contentsOf: prior) == TunnelProfile.example)
+    #expect(try Data(contentsOf: dir.appending(path: "config.previous.json")) == single)
+    #expect(!fm.fileExists(atPath: old.path))
+}
+
+@Test(.enabled(if: binary != nil))
+func nativeFailureAndComments() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let bin = URL(fileURLWithPath: try #require(binary))
+    let store = ConfigStore(directory: dir, binary: bin)
+    let file = dir.appending(path: "source.jsonc")
+    let raw = Data(("{ // untouched\n" + #""outbounds":[{"type":"direct","tag":"one"}]}"#).utf8)
+    try raw.write(to: file)
+    let candidate = try await store.preview(source: file)
+    try await store.save(candidate)
+    #expect(try await store.checked().raw == raw)
+    do {
+        try CoreCheck.validate(Data(#"{"bad_field":true}"#.utf8), binary: bin)
+        Issue.record("invalid field accepted")
+    } catch { #expect(error.localizedDescription.contains("bad_field")) }
 }

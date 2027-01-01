@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import SystemConfiguration
 
 public enum TunnelGuard {
     static func splitRoute(_ destination: String) -> Int? {
@@ -18,18 +17,13 @@ public enum TunnelGuard {
         public let missingRoutes: Bool
         public let hasDefault: Bool
         var warnings: [String] {
-            conflicts + (missingRoutes ? ["隧道没有完整接管 IPv4 和 IPv6 路由"] : [])
+            conflicts + (missingRoutes ? ["隧道路由不完整"] : [])
         }
     }
 
-    public static func blockers(surge: Bool, proxy: Bool, routes: String, own: String? = nil) -> [String] {
-        analyze(surge: surge, proxy: proxy, routes: routes, own: own).warnings
-    }
-
-    static func analyze(surge: Bool, proxy: Bool, routes: String, own: String? = nil) -> Inspection {
+    static func analyze(routes: String, own: String? = nil) -> Inspection {
         var result: [String] = []
-        if surge { result.append("Surge 正在运行") }
-        if proxy { result.append("系统代理或自动代理已开启") }
+        var needsIPv6 = false
         var hasDefault = false
         var detected = Set<String>()
         var owned = Set<Int>()
@@ -41,6 +35,7 @@ public enum TunnelGuard {
             let split = splitRoute(dest)
             if dest == "default", !["lo", "utun", "ppp", "ipsec", "tun"].contains(where: name.hasPrefix) {
                 hasDefault = true
+                if parts[1].contains(":") { needsIPv6 = true }
             }
             if name == own {
                 if let split { owned.insert(split) }
@@ -49,10 +44,7 @@ public enum TunnelGuard {
             if own != nil && name == "lo0" && [TunnelProfile.address, TunnelProfile.address6].contains(dest) {
                 continue
             }
-            let subrange =
-                name.hasPrefix("utun") && dest.split(separator: "/").count == 2
-                && (Int(dest.split(separator: "/").last ?? "") ?? 128) <= 8
-            if split != nil || subrange
+            if split != nil
                 || (dest == "default" && ["utun", "ppp", "tun", "ipsec"].contains(where: name.hasPrefix))
                 || dest.hasPrefix("172.29.255/") || dest.hasPrefix("172.29.255.")
                 || dest.hasPrefix("fd8a:7c31:6d25:")
@@ -62,21 +54,22 @@ public enum TunnelGuard {
         }
         if !detected.isEmpty { result.append("已有隧道路由或地址冲突：" + detected.sorted().joined(separator: "、")) }
         return Inspection(
-            conflicts: result, missingRoutes: own != nil && owned.count != 4, hasDefault: hasDefault)
+            conflicts: result,
+            missingRoutes: own != nil && !owned.isSuperset(of: needsIPv6 ? [0, 1, 2, 3] : [0, 1]),
+            hasDefault: hasDefault)
     }
 
-    private static func read(_ bin: String, _ args: [String], allowEmpty: Bool = false) throws -> String {
+    private static func readRoutes() throws -> String {
         let p = Process()
         let pipe = Pipe()
-        p.executableURL = URL(fileURLWithPath: bin)
-        p.arguments = args
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
+        p.arguments = ["-rn"]
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         try p.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        if allowEmpty && p.terminationStatus == 1 { return "" }
         guard p.terminationStatus == 0, let text = String(data: output, encoding: .utf8) else {
             throw TunnelError("无法检查网络状态，已取消。")
         }
@@ -89,19 +82,9 @@ public enum TunnelGuard {
     }
 
     public static func inspectNetwork(own: String?) throws -> Inspection {
-        let surge = try !read("/usr/bin/pgrep", ["-ix", "Surge"], allowEmpty: true).isEmpty
-        guard let proxy = SCDynamicStoreCopyProxies(nil) as? [String: Any] else {
-            throw TunnelError("无法读取系统代理。")
-        }
-        let enabled = [
-            "HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable",
-        ]
-        .contains { (proxy[$0] as? NSNumber)?.boolValue == true }
-        let routes =
-            try read("/usr/sbin/netstat", ["-rn", "-f", "inet"]) + "\n"
-            + read("/usr/sbin/netstat", ["-rn", "-f", "inet6"])
+        let routes = try readRoutes()
         guard routes.contains("Netif") else { throw TunnelError("无法读取系统路由。") }
-        return analyze(surge: surge, proxy: enabled, routes: routes, own: own)
+        return analyze(routes: routes, own: own)
     }
 
     public static func check() throws {

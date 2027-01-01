@@ -31,6 +31,7 @@ private actor Engine {
     private let owner: uid_t
     private let directory: URL
     private let binary = URL(fileURLWithPath: TunnelID.core)
+    private var output: CoreOutput?
     private var child: Process?
     private var secret = ""
     private var busy = false
@@ -52,6 +53,8 @@ private actor Engine {
         reply(secret, "")
     }
 
+    func recentLog(_ reply: Reply) { reply(output?.text() ?? "", "") }
+
     func diagnostics(_ reply: Reply) {
         reply(lastEvent.isEmpty ? report : report + "\n" + lastEvent, "")
     }
@@ -72,14 +75,20 @@ private actor Engine {
             guard geteuid() == 0 else { throw TunnelError("服务需要系统权限。") }
             let token = UUID().uuidString + UUID().uuidString
             let prepared = try TunnelProfile.prepare(raw, secret: token)
-            try CoreCheck.validate(prepared.config, binary: binary, directory: directory)
+            let executable = binary
+            let workDir = directory
+            let uid = owner
+            try await Task.detached {
+                try CoreCheck.validate(prepared.config, binary: executable, directory: workDir, owner: uid)
+            }.value
+            guard !stopping, !shutdown else { throw CancellationError() }
             activity = ProcessInfo.processInfo.beginActivity(
                 options: [.suddenTerminationDisabled], reason: "Active TUN")
             let api = Controller(port: TunnelProfile.port, secret: token)
             try await launch(prepared.config, api: api)
             secret = token
             report = "隧道已启动"
-            event(prepared.probe == nil ? "本地健康检查" : "已启用出站探测")
+            lastEvent = ""
             watch = Task { [weak self] in
                 await self?.monitor(prepared, api: api)
             }
@@ -99,13 +108,13 @@ private actor Engine {
         try TunnelGuard.check()
         let process = Process()
         process.executableURL = binary
-        process.arguments = ["run", "-c", "stdin"]
+        process.arguments = ["run", "--disable-color", "-c", "stdin"]
         process.currentDirectoryURL = directory
-        process.environment = ["HOME": "/var/empty", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        process.environment = CoreCheck.environment(owner: owner)
+        let capture = CoreOutput(process)
+        output = capture
         child = process
-        try CoreCheck.feed(config, to: process)
+        try CoreCheck.feed(config, to: process, output: capture)
         let end = ContinuousClock.now + .seconds(8)
         while process.isRunning && !shutdown && !stopping && ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(150))
@@ -115,11 +124,19 @@ private actor Engine {
             else { break }
             return
         }
+        if !process.isRunning {
+            let detail = capture.text(afterExit: true, limit: 2048)
+            if !detail.isEmpty { throw TunnelError(detail) }
+        }
         throw TunnelError("TUN 或控制器未就绪，已撤销本次启动。")
     }
 
     private func monitor(_ profile: TunnelProfile.Prepared, api: Controller) async {
-        let probe = profile.probe
+        var login = LoginCheck()
+        var generation = -1
+        var network: TunnelGuard.Inspection?
+        var checkedDevice: String?
+        var nextCheck = 0.0
         let link = LinkMonitor()
         var sleep = SleepDetector()
         var policy = Recovery(initialPath: link.fingerprint())
@@ -132,11 +149,21 @@ private actor Engine {
             forceWake = false
             let running = child?.isRunning == true
             let device = running ? tunDevice() : nil
-            let network = try? TunnelGuard.inspectNetwork(own: device)
-            let path = network?.hasDefault == true ? link.fingerprint() : nil
-            let conflict = consoleUID() != owner ? "登录用户已变化" : network?.conflicts.first
-            let decision = policy.observe(
-                now: link.time, path: path, wake: woke, conflict: conflict, hasProbe: probe != nil)
+            // Route snapshots on link events, with a slow fallback for manual route edits.
+            let revision = link.generation
+            if woke || revision != generation || device != checkedDevice || link.time >= nextCheck {
+                generation = revision
+                checkedDevice = device
+                network = try? TunnelGuard.inspectNetwork(own: device)
+                nextCheck = link.time + (network == nil || network?.missingRoutes == true ? 3 : 60)
+            }
+            // A missed callback must not delay reconnect for the full fallback interval.
+            let fingerprint = link.fingerprint()
+            if network?.hasDefault == false && fingerprint != nil { nextCheck = 0 }
+            let path = network?.hasDefault == true ? fingerprint : nil
+            let switched = login.switched(owner: owner, current: consoleUID())
+            let conflict = switched ? "登录用户已变化" : network?.conflicts.first
+            let decision = policy.observe(now: link.time, path: path, wake: woke, conflict: conflict)
             report = policy.summary
             if policy.lastAction != lastAction {
                 lastAction = policy.lastAction
@@ -148,7 +175,7 @@ private actor Engine {
                 report = policy.summary
                 return
             }
-            guard case .probe(let external) = decision else { continue }
+            guard case .probe = decision else { continue }
             let health: Recovery.Health
             if !running {
                 health = .exited
@@ -158,9 +185,7 @@ private actor Engine {
                 health = .routes
             } else if !(await api.alive()) {
                 health = .controller
-            } else if external, let probe {
-                health = await probe.check(api)
-            } else if probe == nil, policy.stale, await api.receivingTraffic(on: profile.final) {
+            } else if policy.stale, await api.receivingTraffic(on: profile.final) {
                 health = .receiving
             } else {
                 health = .local
@@ -171,7 +196,7 @@ private actor Engine {
             forceWake = sleep.sample(continuous: link.time, awake: link.uptime)
             if forceWake || path != link.fingerprint() { continue }
             var pending = policy
-            let action = pending.assess(health, now: link.time, hasProbe: probe != nil)
+            let action = pending.assess(health, now: link.time)
             report = pending.summary
             if action == .reset || action == .restart {
                 guard
@@ -187,6 +212,7 @@ private actor Engine {
                 if action == .reset {
                     policy.resetResult(success: await api.resetConnections())
                 } else {
+                    nextCheck = 0
                     busy = true
                     await terminateChild()
                     do {
@@ -261,18 +287,6 @@ private actor Engine {
     }
 }
 
-extension TunnelProfile.Probe {
-    func check(_ api: Controller) async -> Recovery.Health {
-        // Try the configured route first. A working remote resolver must not
-        // be marked unhealthy just because the physical link filters DNS.
-        if await api.reachable(final, url: url) { return .online }
-        if Task.isCancelled { return .upstream }
-        if await api.reachable(direct, url: url) { return .proxy }
-        guard !Task.isCancelled, let host = url.host else { return .upstream }
-        return await api.resolves(host) ? .upstream : .dns
-    }
-}
-
 final class Listener: NSObject, NSXPCListenerDelegate, TunnelControl {
     fileprivate let engine: Engine
     let owner: uid_t
@@ -287,6 +301,10 @@ final class Listener: NSObject, NSXPCListenerDelegate, TunnelControl {
         connection.exportedObject = self
         connection.resume()
         return true
+    }
+    func recentLog(reply: @escaping Reply) {
+        let e = engine
+        Task { await e.recentLog(reply) }
     }
     func diagnostics(reply: @escaping Reply) {
         let e = engine
@@ -314,14 +332,18 @@ final class Listener: NSObject, NSXPCListenerDelegate, TunnelControl {
     static func main() {
         let args = CommandLine.arguments
         guard getuid() == 0, args.count == 3, let owner = uid_t(args[1]), owner >= 501,
-            args[2].utf8.count == 40, args[2].allSatisfy({ $0.isHexDigit })
+            args[2].utf8.count <= 45
         else { exit(77) }
+        let certificate = args[2].hasPrefix("leaf-")
+        let digest = args[2].dropFirst(certificate ? 5 : 0)
+        guard digest.utf8.count == 40, digest.allSatisfy({ $0.isHexDigit }) else { exit(77) }
+        let match = certificate ? "certificate leaf =" : "cdhash"
         signal(SIGPIPE, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         let handler = Listener(owner: owner)
         let listener = NSXPCListener(machServiceName: TunnelID.service)
         listener.setConnectionCodeSigningRequirement(
-            "identifier \"local.arkli.SingScope\" and cdhash H\"\(args[2])\"")
+            "identifier \"local.arkli.SingScope\" and \(match) H\"\(digest)\"")
         listener.delegate = handler
         let engine = handler.engine
         let signalSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())

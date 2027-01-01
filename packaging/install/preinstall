@@ -3,5 +3,13 @@ set -eu
 test "$3" = /
 label=local.arkli.SingScope.tunnel
 if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+    pid=$(/bin/launchctl print "system/$label" | /usr/bin/awk '$1=="pid" && $2=="=" && $3~/^[0-9]+$/ {print $3;exit}')
     /bin/launchctl bootout "system/$label"
+    # The old service may still be waiting for its TUN child to exit.
+    n=0
+    while /bin/launchctl print "system/$label" >/dev/null 2>&1 || { test -n "$pid" && kill -0 "$pid" 2>/dev/null; }; do
+        n=$((n+1))
+        test "$n" -lt 25 || exit 1
+        /bin/sleep 1
+    done
 fi

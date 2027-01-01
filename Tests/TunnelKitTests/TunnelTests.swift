@@ -27,7 +27,8 @@ private typealias Object = [String: Any]
          "experimental":{"clash_api":{"secret":"external","external_controller":"0.0.0.0:9090"}}}
         """.utf8)
     let plan = try TunnelProfile.prepare(raw, secret: "session")
-    for bytes in [plan.config, try plan.localTrial()] {
+    do {
+        let bytes = plan.config
         let text = String(decoding: bytes, as: UTF8.self)
         #expect(!text.contains("0.0.0.0:9090") && !text.contains("9000"))
         #expect(!text.contains(#""secret":"external""#))
@@ -37,22 +38,17 @@ private typealias Object = [String: Any]
     }
 }
 
-@Test func surgeAndRoutes() {
-    let clean = "default 192.0.2.1 UGScg en0\ndefault fe80::1 UGcIg utun0"
-    let conflict = clean + "\n0/1 link#25 UScg utun6\n128.0/1 link#25 USc utun6"
-    #expect(TunnelGuard.blockers(surge: false, proxy: false, routes: clean).isEmpty)
-    #expect(TunnelGuard.blockers(surge: true, proxy: false, routes: clean).count == 1)
-    #expect(TunnelGuard.blockers(surge: true, proxy: true, routes: conflict).count == 3)
-    #expect(!TunnelGuard.blockers(surge: false, proxy: false, routes: conflict, own: "utun6").isEmpty)
-    let both = conflict + "\n::/1 link#25 USc utun6\n8000::/1 link#25 USc utun6"
-    #expect(TunnelGuard.blockers(surge: false, proxy: false, routes: both, own: "utun6").isEmpty)
-    #expect(
-        !TunnelGuard.blockers(
-            surge: false, proxy: false, routes: both + "\n64/2 link#55 USc utun7", own: "utun6"
-        ).isEmpty)
-    #expect(
-        TunnelGuard.blockers(surge: false, proxy: false, routes: "8000::/1 link#10 USc utun2").count
-            == 1)
+@Test func physicalRoutesDetermineRequiredFamilies() {
+    let base = "default 192.0.2.1 UGScg en0\ndefault fe80::1 UGcIg utun0\n10/8 link#12 USc utun7"
+    #expect(TunnelGuard.analyze(routes: base).conflicts.isEmpty)
+    let ipv4 = base + "\n0/1 link#25 UScg utun6\n128.0/1 link#25 USc utun6"
+    #expect(!TunnelGuard.analyze(routes: ipv4).conflicts.isEmpty)
+    #expect(!TunnelGuard.analyze(routes: ipv4, own: "utun6").missingRoutes)
+    let dual = ipv4 + "\ndefault fe80::1%en0 UGcg en0"
+    #expect(TunnelGuard.analyze(routes: dual, own: "utun6").missingRoutes)
+    let both = dual + "\n::/1 link#25 USc utun6\n8000::/1 link#25 USc utun6"
+    #expect(!TunnelGuard.analyze(routes: both, own: "utun6").missingRoutes)
+    #expect(!TunnelGuard.analyze(routes: both + "\n::/1 link#3 USc utun7", own: "utun6").conflicts.isEmpty)
 }
 
 private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
@@ -62,6 +58,7 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
         conn.resume()
         return true
     }
+    func recentLog(reply: @escaping @Sendable (String, String) -> Void) { reply("sample", "") }
     func diagnostics(reply: @escaping @Sendable (String, String) -> Void) { reply("ok", "") }
     func status(reply: @escaping @Sendable (String, String) -> Void) { reply("mock", "") }
     func start(_ profile: Data, reply: @escaping @Sendable (String, String) -> Void) {
@@ -140,32 +137,18 @@ func daemonRefusesStart() async throws {
     #expect(try await request(.status).isEmpty)
 }
 
-@Test func trialKeepsPolicyWithoutPrivilegedInbound() throws {
+@Test func vlessPolicy() throws {
     let input = Data(
         """
         {"outbounds":[{"tag":"edge","type":"vless","server":"127.0.0.1","server_port":443,
           "uuid":"b958ee50-60e7-4f64-8231-edd63c9dc22d","flow":"xtls-rprx-vision",
           "tls":{"enabled":true,"server_name":"test.invalid"}},{"tag":"direct","type":"direct"}],
-         "route":{"final":"edge","rules":[{"protocol":["quic"],"action":"reject"}]},
-         "recovery_url":"https://test.invalid/check"}
+         "route":{"final":"edge","rules":[{"protocol":["quic"],"action":"reject"}]}}
         """.utf8)
     let plan = try TunnelProfile.prepare(input, secret: "test")
     #expect(plan.kind == "vless" && plan.final == "edge" && plan.ruleCount == 1)
-    let local = try plan.localTrial()
-    let root = try #require(JSONSerialization.jsonObject(with: local) as? Object)
-    let inputs = try #require(root["inbounds"] as? [Object])
-    #expect(inputs.count == 1)
-    #expect(inputs.first?["listen"] as? String == "127.0.0.1")
-    #expect(inputs.first?["listen_port"] as? Int == 17890)
-    #expect(inputs.first?["type"] as? String == "mixed")
-    #expect(root["experimental"] == nil && root["recovery_url"] == nil)
-    #expect((root["outbounds"] as? [Object])?.count == 2)
-    #expect((root["route"] as? Object)?["final"] as? String == "edge")
-    #expect((root["route"] as? Object)?["auto_detect_interface"] == nil)
     if let binary = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"] {
-        for config in [plan.config, local] {
-            try CoreCheck.validate(config, binary: URL(fileURLWithPath: binary))
-        }
+        try CoreCheck.validate(plan.config, binary: URL(fileURLWithPath: binary))
     }
     let duplicate = Data(
         #"{"outbounds":[{"tag":"x","type":"direct"},{"tag":"x","type":"direct"}],"route":{"final":"x"}}"#
@@ -181,7 +164,7 @@ func daemonRefusesStart() async throws {
 // scripts/test-vision.py supplies a temporary TLS peer and HTTP endpoint.
 // Trust the self-signed certificate only for this synthetic loopback fixture.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["SINGSCOPE_VISION_PORTS"] != nil))
-func visionTrial() throws {
+func visionLoopback() throws {
     let env = ProcessInfo.processInfo.environment
     let ports = try #require(
         env["SINGSCOPE_VISION_PORTS"]?.split(separator: ",").compactMap { UInt16($0) })
@@ -193,13 +176,13 @@ func visionTrial() throws {
           "tls":{"enabled":true,"server_name":"test.invalid","insecure":true}}],
          "route":{"final":"edge"}}
         """.utf8)
-    let rendered = try TunnelProfile.prepare(input, secret: "unused").localTrial()
-    let local = String(decoding: rendered, as: UTF8.self)
-        .replacingOccurrences(of: #""listen_port":17890"#, with: #""listen_port":"# + String(ports[1]))
+    var fixture = try #require(JSONSerialization.jsonObject(with: input) as? Object)
+    fixture["inbounds"] = [["type": "mixed", "listen": "127.0.0.1", "listen_port": Int(ports[1])] as Object]
+    let local = try JSONSerialization.data(withJSONObject: fixture)
     let core = Process()
     core.executableURL = URL(fileURLWithPath: try #require(env["SINGBOX_BIN"]))
     core.arguments = ["run", "-c", "stdin"]
-    try CoreCheck.feed(Data(local.utf8), to: core)
+    try CoreCheck.feed(local, to: core)
     defer {
         if core.isRunning { core.terminate() }
         core.waitUntilExit()
