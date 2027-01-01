@@ -29,6 +29,12 @@ public struct Controller: Sendable, Equatable {
         try JSONDecoder().decode(Snapshot.self, from: await fetch("/connections"))
     }
 
+    public func monitor(after cursor: String?) async throws -> Snapshot {
+        var req = try request("/connections")
+        req.setValue(cursor ?? "initial", forHTTPHeaderField: "X-SingScope-History")
+        return try JSONDecoder().decode(Snapshot.self, from: await fetch(req))
+    }
+
     public func alive() async -> Bool {
         guard let data = try? await fetch("/version"),
             let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -46,7 +52,7 @@ public struct Controller: Sendable, Equatable {
         return after.receivedData(since: before, on: outbound)
     }
 
-    /// Only the daemon calls this on its own authenticated controller.
+    /// Explicit user reset, or a single reset after a confirmed stale path.
     public func resetConnections() async -> Bool {
         (try? await fetch("/connections", method: "DELETE")) != nil
     }
@@ -92,8 +98,12 @@ public struct Controller: Sendable, Equatable {
     }
 
     private func fetch(_ path: String, method: String = "GET") async throws -> Data {
-        let (data, response) = try await Self.session.data(for: request(path, method: method))
-        guard (response as? HTTPURLResponse)?.statusCode == (method == "DELETE" ? 204 : 200) else {
+        try await fetch(request(path, method: method))
+    }
+
+    private func fetch(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await Self.session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == (request.httpMethod == "DELETE" ? 204 : 200) else {
             throw URLError(.badServerResponse)
         }
         return data

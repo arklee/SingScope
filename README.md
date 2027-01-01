@@ -1,39 +1,47 @@
 # SingScope
 
-macOS 14+ 菜单栏工具，管理内置的 sing-box CLI 和原生 TUN。0.7.1 是本地开发版，真实隧道接管、DNS 和唤醒还需在可切换网络的 Mac 上验收。
+轻量的 macOS 14+ 原生菜单栏工具，管理内置的 `sing-box` 内核，支持独立开关**系统代理**与 **TUN 模式**、菜单栏实时网速、原生流量监控以及本地托管的 Web 控制面板。
 
-![监控窗口，使用模拟数据](docs/preview.png)
+![流量监控窗口](docs/preview.png)
 
-## 使用
+## 特性
 
-1. 打开 `dist/SingScope.app`。首次使用可导入 JSON，或新建一份直连配置再编辑。旧版用户的 `tun.json` 会迁移为 `config.json`，不必重复导入。
-2. 点「安装系统服务…」，在系统安装器中授权。安装包需和应用放在同一文件夹。装好后返回应用，如有必要点「刷新状态」。
-3. 确认可以切换系统网络后，点「启动 TUN」。从菜单栏或窗口直接停止。改完配置后点「重启 TUN」，新配置通过检查后才会断开现有隧道。若启动阶段失败，旧隧道不会自动重启。
-4. 关窗保留菜单栏和隧道。退出界面后隧道仍运行。按住 Option 可选择「停止 TUN 并退出」。
+- **双独立模式**：
+  - **系统代理**：普通用户权限运行（默认监听 `127.0.0.1:7890`），无需管理员密码。
+  - **TUN 模式**：通过 App 内置后台助手（Touch ID / 管理员密码授权一次）接管流量，配置了 DNS 服务器时同步接管系统 DNS；停止或退出时自动还原系统代理与 DNS。
+- **睡眠与切网恢复**：等待网络稳定后复查控制器、代理、路由和 DNS，保留活跃连接，连续故障时限速重建。停止后可在「设置 → 服务与诊断」修复网络设置。见[恢复策略](docs/RECOVERY.md)。
+- **原生窗口**提供「流量」和「设置」两个标签。停止时可分别选择系统代理和 TUN，全部关闭时只启动本机代理。运行中从「更多」切换模式、重启或查看日志。关闭窗口后继续运行，退出应用会停止代理并还原系统设置。
+- **菜单栏**可显示图标和双行网速、仅网速或仅图标。停止后保留图标。配置操作和网络诊断分别收在子菜单中。
+- **启动偏好**在「设置 → 通用」中分别控制登录时打开、打开时自动连接和隐藏主窗口。三项默认关闭。登录项由 macOS 管理。缺少配置、自动连接需要更新 TUN 助手或启动失败时会显示窗口。
+- **本地托管 Web 面板**：在「设置 → 本地 Web 面板」中异步下载 **Zashboard / Metacubexd / Yacd** 到本机，由 `sing-box` 同源托管于 `http://127.0.0.1:<端口>/ui/`，不向第三方站点传输密钥。
+- **零方言配置**：只维护单一 `~/Library/Application Support/SingScope/config.json`，语法校验 100% 交给 `sing-box check`。
+- **单 App 交付**：`TunnelDaemon`、`sing-box` 与 `helper-ctl.sh` 均内置于 `SingScope.app`，无需外部 `.pkg` 安装包，也可在应用内一键更新或彻底卸载后台助手。
 
-⌘O 打开监控，⌘F 搜索，⌘, 编辑配置，⌘W 关窗，⌘Q 退出界面。出错时可复制界面的内核报错或查看最近的内核输出。
+## 流量监控
 
-[配置与迁移](docs/CONFIG.md) · [安装与验收](docs/TUN.md) · [休眠和切网](docs/RECOVERY.md) · [AGY 原始评审](docs/AGY-REVIEW.md) · [改动与验证记录](docs/REVIEW-FOLLOWUP.md)
+- 窗口打开时约每秒读取一次连接快照。关闭或最小化后，流量监控只订阅本机网速流，重开时保留最近 60 秒的曲线。睡眠导致的长采样间隔留空。
+- 「暂停列表」只冻结列表，顶部统计继续更新。点击表头切换排序，展开的行在刷新时保持原位置。可按应用、域名、IP、规则或出口搜索，展开后可复制信息。仅实时活跃连接提供断开操作。
+- 「应用 → 本次运行」合并活跃连接与已关闭连接，按应用名称或进程路径搜索。其他分组的「连接流量」仅统计活跃连接。应用归属依赖内核提供的进程信息。关闭流量最多单独累计 2048 个进程路径，超出部分并入「未识别」。列表排除内核 DNS 出站，顶部总量包含内核统计的全部流量。
+- 「最近关闭」最多显示 200 条，仅存于内存。内核重启会清空历史和累计值。最近记录与应用累计依赖本项目打包的内核。
 
-## 监控范围
+## 构建与测试
 
-打开窗口时每秒读取一次 `/connections`。按最外层 .app、域名、IP 或连接分组。展开连接后可右键复制域名、IP 或断开单条连接。列表只汇总当前活跃连接，可能漏掉很短的连接。总量来自内核计数器，重启内核后重新累计。进程或域名可能缺失，无法显示 HTTPS 请求路径。
-
-暂停列表时总览仍会更新。关闭或最小化窗口时只订阅 `/traffic`，重新打开后重建图表和连接采样基线。统计只保留在内存中。
-
-## 本地构建与测试
-
-需要 Xcode、Go 和相邻 sing-box 源码仓库，可用 SINGBOX_SOURCE 指定目录。更换内核源码后重新执行 scripts/core.sh。应用包含内核与其许可证。以下命令不安装服务或启动 TUN。
+需要 Xcode、Python 3、Go 和相邻 `sing-box` 源码仓库（可用 `SINGBOX_SOURCE` 指定目录）。
 
 ```sh
-scripts/core.sh
-scripts/build.sh
-export SINGBOX_BIN="$PWD/dist/SingScope.app/Contents/Helpers/sing-box"
-SINGSCOPE_CHECK="$SINGBOX_BIN" swift test
-python3 scripts/integration.py
-python3 scripts/test-window.py
-python3 scripts/test-vision.py
-python3 scripts/audit-tunnel.py
-# 需先准备 CONFIG.md 中的两个本地规则集
-python3 scripts/test-split.py "$HOME/Library/Application Support/SingScope/rules"
+scripts/core.sh   # 首次构建或切换上游源码后执行
+scripts/build.sh  # 产出 dist/SingScope.app
+SINGSCOPE_CHECK="$PWD/dist/SingScope.app/Contents/Helpers/sing-box" swift test
 ```
+
+构建脚本通过 Go overlay 加入内存统计和本机控制器扩展，保留上游源码与普通控制器请求的行为。已验证 sing-box v1.15.0-beta.8（6ce13cc06）。可通过 `python3 scripts/test-window.py` 和 `python3 scripts/integration.py` 在回环地址验证关窗采样与短连接统计。
+
+若拥有本地签名证书，可使用 `SIGN_IDENTITY="你的证书名" scripts/build.sh`，同协议版本下可复用匹配签名的 TUN 后台助手。本次助手协议升级，需正常退出旧版并在设置中更新助手。
+
+## 快捷键
+
+- `⌘O` 打开流量监控
+- `⌘,` 打开设置
+- `⌘F` 搜索连接
+- `⌘W` 隐藏窗口（保持菜单栏运行）
+- `⌘Q` 停止代理并退出 SingScope

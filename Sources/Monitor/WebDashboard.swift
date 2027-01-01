@@ -4,7 +4,6 @@ public enum WebDashboard: String, CaseIterable, Sendable, Identifiable {
     case zashboard
     case metacubexd
     case yacd
-    case local
 
     public var id: String { rawValue }
 
@@ -13,31 +12,47 @@ public enum WebDashboard: String, CaseIterable, Sendable, Identifiable {
         case .zashboard: "Zashboard"
         case .metacubexd: "Metacubexd"
         case .yacd: "Yacd"
-        case .local: "本地 /ui"
         }
     }
 
-    public func url(host: String = "127.0.0.1", port: UInt16, secret: String) -> URL? {
-        let encodedHost = host.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? host
+    public var subtitle: String {
+        switch self {
+        case .zashboard: "现代简洁，功能全面"
+        case .metacubexd: "Clash Meta 生态常用面板"
+        case .yacd: "轻量经典面板"
+        }
+    }
+
+    public var downloadURL: URL {
+        switch self {
+        case .zashboard:
+            URL(string: "https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip")!
+        case .metacubexd:
+            URL(string: "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip")!
+        case .yacd:
+            URL(string: "https://github.com/MetaCubeX/Yacd-meta/archive/refs/heads/gh-pages.zip")!
+        }
+    }
+
+    /// Same-origin local URL served by sing-box at http://127.0.0.1:<port>/ui/.
+    public func localURL(port: UInt16, secret: String) -> URL? {
         let encodedSecret = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? secret
         switch self {
         case .zashboard:
             return URL(
                 string:
-                    "https://board.zash.run.place/#/setup?hostname=\(encodedHost)&port=\(port)&secret=\(encodedSecret)&http=1"
+                    "http://127.0.0.1:\(port)/ui/#/setup?hostname=127.0.0.1&port=\(port)&secret=\(encodedSecret)"
             )
         case .metacubexd:
             return URL(
                 string:
-                    "https://metacubexd.pages.dev/#/setup?http=true&hostname=\(encodedHost)&port=\(port)&secret=\(encodedSecret)"
+                    "http://127.0.0.1:\(port)/ui/#/setup?http=true&hostname=127.0.0.1&port=\(port)&secret=\(encodedSecret)"
             )
         case .yacd:
             return URL(
                 string:
-                    "https://yacd.metacubex.one/?hostname=\(encodedHost)&port=\(port)&secret=\(encodedSecret)"
+                    "http://127.0.0.1:\(port)/ui/?hostname=127.0.0.1&port=\(port)&secret=\(encodedSecret)"
             )
-        case .local:
-            return URL(string: "http://\(host):\(port)/ui/")
         }
     }
 }

@@ -13,9 +13,17 @@ public actor TunnelDNSManager {
     private static let backupURL = URL(
         fileURLWithPath: "/Library/PrivilegedHelperTools/\(TunnelID.service)/dns-backup.json")
 
-    private var saved: DNSBackup?
+    private let backup: NetworkBackup<DNSBackup>
+    private let network: NetworkSettings
 
-    public init() {}
+    public init() {
+        self.init(backupURL: Self.backupURL, network: .live)
+    }
+
+    init(backupURL: URL, network: NetworkSettings) {
+        backup = NetworkBackup(url: backupURL)
+        self.network = network
+    }
 
     // MARK: - Pure helpers
 
@@ -29,26 +37,43 @@ public actor TunnelDNSManager {
             .filter { !$0.isEmpty }
     }
 
-    /// Selects the first usable physical IPv4 DNS server, skipping loopback, link-local,
-    /// IPv6, and virtual TUN/fake-IP ranges (e.g. 198.18.0.0/15, 172.29.255.0/24).
-    public static func selectPhysicalDNS(from addresses: [String]) -> String? {
-        for raw in addresses {
+    /// Exclude virtual resolvers only for upstream selection. Backups retain the exact user settings.
+    public static func sanitizeOriginalDNS(_ servers: [String]) -> [String] {
+        servers.filter { raw in
             let ip = raw.trimmingCharacters(in: .whitespaces)
             let parts = ip.split(separator: ".").compactMap { Int($0) }
-            guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { continue }
-            if parts[0] == 127 { continue }
-            if parts[0] == 169 && parts[1] == 254 { continue }
-            if parts[0] == 172 && parts[1] == 29 && parts[2] == 255 { continue }
-            if parts[0] == 198 && (parts[1] == 18 || parts[1] == 19) { continue }
-            return ip
+            guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else {
+                return true  // keep non-IPv4 entries (e.g. valid IPv6 DNS)
+            }
+            if parts[0] == 127 { return false }
+            if parts[0] == 172 && parts[1] == 29 && parts[2] == 255 { return false }
+            if parts[0] == 198 && (parts[1] == 18 || parts[1] == 19) { return false }
+            return true
         }
-        return nil
+    }
+
+    /// Prefer IPv4 but allow a routable IPv6 resolver on IPv6-only networks.
+    public static func selectPhysicalDNS(from addresses: [String]) -> String? {
+        var ipv6: String?
+        for raw in sanitizeOriginalDNS(addresses) {
+            let ip = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            var v4 = in_addr()
+            var v6 = in6_addr()
+            if inet_pton(AF_INET, ip, &v4) == 1, !ip.hasPrefix("169.254."), ip != "0.0.0.0" { return ip }
+            if ipv6 == nil, inet_pton(AF_INET6, ip, &v6) == 1,
+                ip != "::", ip != "::1", !ip.hasPrefix("fe80:"), !ip.hasPrefix("fd8a:7c31:6d25:")
+            {
+                ipv6 = ip
+            }
+        }
+        return ipv6
     }
 
     // MARK: - Physical DNS discovery
 
     public func detectPhysicalDNS() -> String {
-        if let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
+        if let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString)
+            as? [String: Any],
             let serviceID = global["PrimaryService"] as? String,
             let dns = SCDynamicStoreCopyValue(
                 nil, "State:/Network/Service/\(serviceID)/DNS" as CFString) as? [String: Any],
@@ -57,101 +82,84 @@ public actor TunnelDNSManager {
         {
             return picked
         }
+        // Manual DNS can obscure the service resolver while our override is installed.
+        if let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString)
+            as? [String: Any],
+            let serviceID = global["PrimaryService"] as? String,
+            let lease = SCDynamicStoreCopyValue(
+                nil, "State:/Network/Service/\(serviceID)/DHCP" as CFString) as? [String: Any],
+            let bytes = lease["Option_6"] as? Data
+        {
+            let servers = stride(from: 0, to: bytes.count - 3, by: 4).map { index in
+                bytes[index..<(index + 4)].map(String.init).joined(separator: ".")
+            }
+            if let dns = Self.selectPhysicalDNS(from: servers) { return dns }
+        }
+        if let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv6" as CFString)
+            as? [String: Any],
+            let serviceID = global["PrimaryService"] as? String,
+            let dns = SCDynamicStoreCopyValue(nil, "State:/Network/Service/\(serviceID)/DNS" as CFString)
+                as? [String: Any],
+            let addresses = dns["ServerAddresses"] as? [String],
+            let picked = Self.selectPhysicalDNS(from: addresses)
+        {
+            return picked
+        }
         return "223.5.5.5"
     }
 
-    // MARK: - Enable / Restore
+    private func read(_ service: String) throws -> [String] {
+        let raw = try network.run(["-getdnsservers", service])
+        let result = Self.parseDNSServers(raw)
+        guard !raw.isEmpty,
+            result.allSatisfy({ value in
+                var v4 = in_addr()
+                var v6 = in6_addr()
+                let ip = String(value.prefix { $0 != "%" })
+                return inet_pton(AF_INET, ip, &v4) == 1 || inet_pton(AF_INET6, ip, &v6) == 1
+            })
+        else { throw TunnelError("无法读取 \(service) 的 DNS 设置。") }
+        return result
+    }
 
-    public func enable(tunDNS: String = TunnelProfile.tunDNS) {
-        guard let service = try? activeServiceName() else { return }
-        if saved == nil, let existingBackup = loadBackup() {
-            saved = existingBackup
-        }
-        if saved == nil {
-            let current = (try? run("/usr/sbin/networksetup", ["-getdnsservers", service]))
-                .map(Self.parseDNSServers) ?? []
-            if current != [tunDNS] {
-                let backup = DNSBackup(service: service, servers: current)
-                saved = backup
-                saveBackup(backup)
+    private func apply(_ servers: [String], service: String) throws {
+        _ = try network.run(["-setdnsservers", service] + (servers.isEmpty ? ["Empty"] : servers))
+        guard try read(service) == servers else { throw TunnelError("\(service) DNS 写入校验失败。") }
+        network.flush()
+    }
+
+    public func enable() throws {
+        let service = try network.primary()
+        if let previous = try backup.load() {
+            if previous.service == service {
+                guard try read(service) == [TunnelProfile.tunDNS] else {
+                    throw TunnelError("系统 DNS 已由其他程序更改，已放弃接管。")
+                }
+                return
             }
+            try restore()
         }
-        _ = try? run("/usr/sbin/networksetup", ["-setdnsservers", service, tunDNS])
-        flushCache()
-    }
-
-    public func restore() {
-        let backup = saved ?? loadBackup()
-        saved = nil
-        if let backup {
-            applyDNS(service: backup.service, servers: backup.servers)
-            try? FileManager.default.removeItem(at: Self.backupURL)
-            flushCache()
-            return
+        let current = try read(service)
+        guard current != [TunnelProfile.tunDNS] else {
+            throw TunnelError("系统仍有未确认归属的隧道 DNS，请检查网络设置。")
         }
-        // Safety fallback if the backup file was lost: only clear our own TUN DNS address.
-        if let service = try? activeServiceName(),
-            let out = try? run("/usr/sbin/networksetup", ["-getdnsservers", service]),
-            Self.parseDNSServers(out) == [TunnelProfile.tunDNS]
-        {
-            applyDNS(service: service, servers: [])
-            flushCache()
+        try backup.save(DNSBackup(service: service, servers: current))
+        do { try apply([TunnelProfile.tunDNS], service: service) } catch {
+            let cause = error.localizedDescription
+            try restore()
+            throw TunnelError(cause)
         }
     }
 
-    private func applyDNS(service: String, servers: [String]) {
-        if servers.isEmpty {
-            _ = try? run("/usr/sbin/networksetup", ["-setdnsservers", service, "Empty"])
-        } else {
-            _ = try? run("/usr/sbin/networksetup", ["-setdnsservers", service] + servers)
-        }
-    }
-
-    private func saveBackup(_ backup: DNSBackup) {
-        guard let data = try? JSONEncoder().encode(backup) else { return }
-        try? data.write(to: Self.backupURL, options: [.atomic])
-        try? FileManager.default.setAttributes(
-            [.posixPermissions: 0o600], ofItemAtPath: Self.backupURL.path)
-    }
-
-    private func loadBackup() -> DNSBackup? {
-        guard let data = try? Data(contentsOf: Self.backupURL) else { return nil }
-        return try? JSONDecoder().decode(DNSBackup.self, from: data)
-    }
-
-    private func flushCache() {
-        _ = try? run("/usr/bin/dscacheutil", ["-flushcache"])
-        _ = try? run("/usr/bin/killall", ["-HUP", "mDNSResponder"])
-    }
-
-    private func activeServiceName() throws -> String {
-        let order = try run("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
-        for family in ["IPv4", "IPv6"] {
-            if let dict = SCDynamicStoreCopyValue(nil, "State:/Network/Global/\(family)" as CFString) as? [String: Any],
-                let device = dict["PrimaryInterface"] as? String,
-                !["lo", "utun", "tun", "ipsec", "ppp"].contains(where: device.hasPrefix),
-                let name = SystemProxyManager.serviceName(forDevice: device, from: order)
-            {
-                return name
+    public func restore() throws {
+        guard let original = try backup.load() else { return }
+        do {
+            if try read(original.service) == [TunnelProfile.tunDNS] {
+                try apply(original.servers, service: original.service)
             }
+            try backup.clear()
+        } catch {
+            throw TunnelError("\(original.service) DNS 恢复失败，已保留备份。\(error.localizedDescription)")
         }
-        throw TunnelError("未找到可用的物理网络服务。")
-    }
-
-    @discardableResult
-    private func run(_ executable: String, _ arguments: [String]) throws -> String {
-        let process = Process()
-        let out = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw TunnelError("\(executable) 调用失败。")
-        }
-        return String(decoding: data, as: UTF8.self)
     }
 }

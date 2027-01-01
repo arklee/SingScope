@@ -95,7 +95,9 @@ func previewSaveRestoreAndRejectStale() async throws {
         Data(#"{"outbounds":[{"type":"direct","tag":"x","bad_field":"y"}]}"#.utf8),
     ] {
         try invalid.write(to: source)
-        await #expect(throws: (any Error).self) { try await store.preview(source: source, options: opts) }
+        await #expect(throws: (any Error).self) {
+            try await store.preview(source: source, options: opts)
+        }
         #expect(try Data(contentsOf: target) == TunnelProfile.example)
         #expect(try Data(contentsOf: backup) == single)
     }
@@ -119,4 +121,20 @@ func nativeFailureAndComments() async throws {
         try CoreCheck.validate(Data(#"{"bad_field":true}"#.utf8), binary: bin)
         Issue.record("invalid field accepted")
     } catch { #expect(error.localizedDescription.contains("bad_field")) }
+}
+
+@Test(.enabled(if: binary != nil))
+func firstImportCreatesDirectoryBeforePreflight() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let src = dir.appending(path: "source.json")
+    let fresh = dir.appending(path: "SingScope")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try TunnelProfile.example.write(to: src)
+    let store = ConfigStore(directory: fresh, binary: URL(fileURLWithPath: try #require(binary)))
+    let candidate = try await store.preview(
+        source: src, options: .init(tunEnabled: false, secret: "test"))
+    #expect(await store.status().exists == false)
+    try await store.save(candidate)
+    #expect(try Data(contentsOf: fresh.appending(path: "config.json")) == TunnelProfile.example)
 }

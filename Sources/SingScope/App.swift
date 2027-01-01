@@ -8,14 +8,15 @@ import TunnelKit
     private var status: NSStatusItem!
     private var window: NSWindow!
 
+    private var launching = true
+    private let restoreItem = NSMenuItem()
+    private let repairItem = NSMenuItem()
     private let stateItem = NSMenuItem()
     private let primaryItem = NSMenuItem()
     private let proxyItem = NSMenuItem()
     private let tunItem = NSMenuItem()
-    private let webMenuItem = NSMenuItem()
-    private let webSubmenu = NSMenu()
+    private let webItem = NSMenuItem()
     private let quitItem = NSMenuItem()
-    private let stopQuitItem = NSMenuItem()
     private var liveItems: [NSMenuItem] = []
 
     static func main() throws {
@@ -47,8 +48,12 @@ import TunnelKit
 
         let previews: [(String, PreviewPreset, NSAppearance.Name, String)] = [
             ("--preview", .running, .aqua, "preview"),
+            ("--preview-detail", .running, .aqua, "detail"),
+            ("--preview-recent", .running, .aqua, "recent"),
+            ("--preview-totals", .running, .aqua, "totals"),
             ("--preview-dark", .running, .darkAqua, "preview-dark"),
             ("--preview-idle", .idle, .aqua, "idle"),
+            ("--preview-settings", .settings, .aqua, "settings"),
             ("--preview-empty", .empty, .aqua, "empty"),
         ]
         for (flag, preset, appearance, file) in previews where CommandLine.arguments.contains(flag) {
@@ -56,7 +61,8 @@ import TunnelKit
             model.preview(preset)
             let host = NSHostingView(rootView: Dashboard(model: model))
             host.appearance = NSAppearance(named: appearance)
-            host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+            let compact = CommandLine.arguments.contains("--compact")
+            host.frame = NSRect(x: 0, y: 0, width: compact ? 780 : 900, height: compact ? 500 : 600)
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date.now.addingTimeInterval(0.35))
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -66,6 +72,14 @@ import TunnelKit
             return
         }
 
+        // Two app builds share the same on-disk recovery records and helper.
+        if let id = Bundle.main.bundleIdentifier,
+            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .first(where: { $0.processIdentifier != getpid() && !$0.isTerminated })
+        {
+            existing.activate()
+            return
+        }
         withExtendedLifetime(delegate) { app.run() }
     }
 
@@ -74,16 +88,17 @@ import TunnelKit
         r.up = 2_000
         r.down = 36_000
         let sample = MenuBarRenderer.image(
-            running: true, tun: true, systemProxy: true, error: false, rate: r)
+            running: true, error: false, rate: r)
         var r2 = Rate()
         r2.up = 128_000
         r2.down = 5_400_000
         let sample2 = MenuBarRenderer.image(
-            running: true, tun: false, systemProxy: true, error: false, rate: r2)
+            style: .speeds, running: true, error: false, rate: r2)
 
         let canvasSize = NSSize(width: 240, height: 64)
         let canvas = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(canvasSize.width * 2), pixelsHigh: Int(canvasSize.height * 2),
+            bitmapDataPlanes: nil, pixelsWide: Int(canvasSize.width * 2),
+            pixelsHigh: Int(canvasSize.height * 2),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         canvas.size = canvasSize
@@ -99,7 +114,10 @@ import TunnelKit
                 rect.fill(using: .sourceAtop)
                 return true
             }
-            tinted.draw(in: NSRect(x: x, y: (canvasSize.height - img.size.height) / 2, width: img.size.width, height: img.size.height))
+            tinted.draw(
+                in: NSRect(
+                    x: x, y: (canvasSize.height - img.size.height) / 2,
+                    width: img.size.width, height: img.size.height))
         }
         NSGraphicsContext.restoreGraphicsState()
         try canvas.representation(using: .png, properties: [:])!.write(
@@ -131,40 +149,52 @@ import TunnelKit
 
         menu.addItem(.separator())
 
-        let monitorItem = menu.addItem(withTitle: "打开主窗口", action: #selector(show), keyEquivalent: "o")
-        monitorItem.target = self
+        let mainMenu = NSMenu()
+        let commands = NSMenu()
+        for parent in [menu, commands] {
+            parent.addItem(withTitle: "流量监控", action: #selector(openTraffic), keyEquivalent: "o").target = self
+        }
+        webItem.target = self
+        webItem.action = #selector(openLocalDashboard)
+        menu.addItem(webItem)
+        menu.addItem(.separator())
 
-        webMenuItem.title = "Web 面板"
-        webMenuItem.submenu = webSubmenu
-        rebuildWebMenu()
-        menu.addItem(webMenuItem)
+        func submenu(_ title: String) -> NSMenu {
+            let child = NSMenu()
+            child.autoenablesItems = false
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = child
+            return child
+        }
 
+        let config = submenu("配置文件")
+        for (title, action) in [
+            ("编辑 config.json", #selector(edit)), ("检查配置", #selector(check)), ("导入配置…", #selector(selectFile)),
+        ] {
+            config.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        restoreItem.title = "恢复上一版…"
+        restoreItem.target = self
+        restoreItem.action = #selector(restore)
+        config.addItem(restoreItem)
+
+        let diagnostics = submenu("网络诊断")
         for (title, action) in [("重置所有连接", #selector(reset)), ("重启内核", #selector(restart))] {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            let item = diagnostics.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
             liveItems.append(item)
         }
-
-        menu.addItem(.separator())
-
-        let mainMenu = NSMenu()
-        let commands = NSMenu()
-        let configActions: [(String, Selector, String)] = [
-            ("编辑配置 (config.json)", #selector(edit), ","),
-            ("检查配置", #selector(check), ""),
-            ("导入配置…", #selector(selectFile), ""),
-            ("查看内核日志", #selector(logs), ""),
-        ]
-        for (text, selector, key) in configActions {
-            let menuItem = menu.addItem(withTitle: text, action: selector, keyEquivalent: key)
-            menuItem.target = self
-
-            let appItem = commands.addItem(withTitle: text, action: selector, keyEquivalent: key)
-            appItem.target = self
+        diagnostics.addItem(withTitle: "查看内核日志…", action: #selector(logs), keyEquivalent: "").target = self
+        repairItem.title = "修复网络设置"
+        repairItem.target = self
+        repairItem.action = #selector(repair)
+        diagnostics.addItem(repairItem)
+        for parent in [menu, commands] {
+            parent.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
         }
-        commands.addItem(withTitle: "打开主窗口", action: #selector(show), keyEquivalent: "o").target = self
         commands.addItem(withTitle: "搜索连接", action: #selector(search), keyEquivalent: "f").target = self
-        commands.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        commands.addItem(.separator())
+        commands.addItem(
+            withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         commands.addItem(
             withTitle: "退出 SingScope", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         mainMenu.addItem(withTitle: "SingScope", action: nil, keyEquivalent: "").submenu = commands
@@ -180,18 +210,11 @@ import TunnelKit
 
         menu.addItem(.separator())
 
+        quitItem.title = "退出 SingScope"
         quitItem.action = #selector(NSApplication.terminate(_:))
         quitItem.target = NSApp
         quitItem.keyEquivalent = "q"
         menu.addItem(quitItem)
-
-        stopQuitItem.title = "停止并退出"
-        stopQuitItem.action = #selector(stopAndQuit)
-        stopQuitItem.target = self
-        stopQuitItem.keyEquivalent = "q"
-        stopQuitItem.keyEquivalentModifierMask = [.command, .option]
-        stopQuitItem.isAlternate = true
-        menu.addItem(stopQuitItem)
 
         status.menu = menu
 
@@ -213,64 +236,68 @@ import TunnelKit
 
         Task {
             await model.refresh()
-            if !model.phase.active { show() }
+            launching = false
+            if model.shouldShowOnLaunch { show() }
+            if model.shouldAutoConnect {
+                model.start()
+            } else if model.autoConnect && model.phase == .ready && model.tunEnabled && !model.helperReady {
+                model.message = "自动连接需要可用的 TUN 后台助手，请在设置中安装或更新。"
+            }
         }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if window != nil { Task { await model.refresh() } }
+        if !launching, window != nil { Task { await model.refresh() } }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         refreshUI()
-        Task { await model.refresh() }
+        if !launching { Task { await model.refresh() } }
     }
 
     func windowWillClose(_ notification: Notification) { model.visible = false }
     func windowDidMiniaturize(_ notification: Notification) { model.visible = false }
     func windowDidDeminiaturize(_ notification: Notification) { model.visible = true }
 
+    // Quit stops everything: system proxy, local core, and TUN daemon (restoring DNS).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model.phase == .starting || model.phase == .stopping {
-            Task {
-                while model.phase.busy {
-                    try? await Task.sleep(for: .milliseconds(80))
-                }
-                await model.cleanupBeforeTerminate()
-                sender.reply(toApplicationShouldTerminate: true)
+        Task {
+            while model.busy {
+                try? await Task.sleep(for: .milliseconds(80))
             }
-            return .terminateLater
+            let restored = await model.cleanupBeforeTerminate()
+            sender.reply(toApplicationShouldTerminate: restored)
         }
-        if model.phase == .running && (!model.runningWithTUN || model.activeSystemProxyService != nil) {
-            Task {
-                await model.cleanupBeforeTerminate()
-                sender.reply(toApplicationShouldTerminate: true)
-            }
-            return .terminateLater
-        }
-        return .terminateNow
+        return .terminateLater
     }
 
     // MARK: - Actions
 
+    @objc func openTraffic() {
+        model.selectedTab = .traffic
+        show()
+    }
+    @objc func restore() { model.replace(with: nil) }
+    @objc func repair() {
+        show()
+        model.repairNetwork()
+    }
     @objc func togglePrimary() { model.primary() }
-    @objc func toggleProxy() { model.setSystemProxy(!model.systemProxyEnabled) }
-    @objc func toggleTUN() { model.setTUN(!model.tunEnabled) }
+    @objc func toggleProxy() { model.setSystemProxy(!model.proxyChecked) }
+    @objc func toggleTUN() { model.setTUN(!model.tunChecked) }
     @objc func reset() { model.connection() }
     @objc func restart() { model.start() }
     @objc func edit() { model.edit() }
     @objc func check() { model.check() }
     @objc func logs() { model.showLogs() }
     @objc func selectFile() { model.selectFile() }
-    @objc func stopAndQuit() { model.stop(quit: true) }
-    @objc func openCurrentDashboard() { model.openWebDashboard() }
-    @objc func selectDashboard(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-            let dash = WebDashboard(rawValue: raw)
-        else { return }
-        model.openWebDashboard(dash)
+    @objc func openLocalDashboard() { model.openLocalDashboard() }
+    @objc func openSettings() {
+        model.selectedTab = .settings
+        show()
     }
     @objc func search() {
+        model.selectedTab = .traffic
         show()
         model.searchRequest += 1
     }
@@ -285,43 +312,26 @@ import TunnelKit
         model.visible = true
     }
 
-    // MARK: - Menu & Status Bar Rendering
-
-    private func rebuildWebMenu() {
-        webSubmenu.removeAllItems()
-        let openItem = webSubmenu.addItem(
-            withTitle: "打开 \(model.selectedDashboard.title)", action: #selector(openCurrentDashboard),
-            keyEquivalent: "")
-        openItem.target = self
-        openItem.isEnabled = model.phase == .running
-        webSubmenu.addItem(.separator())
-        for dash in WebDashboard.allCases {
-            let item = webSubmenu.addItem(
-                withTitle: dash.title, action: #selector(selectDashboard(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = dash.rawValue
-            item.state = dash == model.selectedDashboard ? .on : .off
-            item.isEnabled = model.phase == .running || dash != .local
-        }
-    }
+    // MARK: - Status Bar Rendering
 
     private func refreshUI() {
         guard let button = status.button else { return }
         let phase = model.phase
         let isRunning = phase == .running
 
-        stateItem.title = isRunning ? "SingScope · \(model.modeBadge)" : "SingScope · \(phase.label)"
-        primaryItem.title = isRunning ? "停止 SingScope" : (phase == .missing ? "导入配置…" : phase.primaryTitle)
-        primaryItem.isEnabled = !phase.busy
+        stateItem.title =
+            model.statusUnknown
+            ? "SingScope · 助手状态待确认"
+            : isRunning ? "SingScope · \(model.modeBadge)" : "SingScope · \(phase.label)"
+        primaryItem.title =
+            phase == .ready ? model.startTitle : phase.primaryTitle
+        primaryItem.isEnabled = !model.busy && (!model.statusUnknown || isRunning)
 
-        let portLabel = "127.0.0.1:\(String(model.activeMixedPort))"
-        if let service = model.activeSystemProxyService, isRunning {
-            proxyItem.title = "系统代理 · \(service) (\(String(model.activeMixedPort)))"
-        } else {
-            proxyItem.title = "系统代理 (\(portLabel))"
-        }
-        proxyItem.state = model.systemProxyEnabled ? .on : .off
-        proxyItem.isEnabled = !phase.busy
+        proxyItem.title = model.activeSystemProxyService.map { "系统代理 · \($0)" } ?? "系统代理"
+        restoreItem.isEnabled = model.canRestore && !model.busy
+        repairItem.isEnabled = !isRunning && !model.busy && !model.statusUnknown
+        proxyItem.state = model.proxyChecked ? .on : .off
+        proxyItem.isEnabled = !model.busy && !model.statusUnknown
 
         tunItem.title =
             switch model.helperStatus {
@@ -329,25 +339,25 @@ import TunnelKit
             case .outdated: "TUN 模式（需更新助手）"
             case .notInstalled: "TUN 模式（需安装助手）"
             }
-        tunItem.state = model.tunEnabled ? .on : .off
-        tunItem.isEnabled = !phase.busy && !model.helperBusy
+        tunItem.state = model.tunChecked ? .on : .off
+        tunItem.isEnabled = !model.busy && !model.statusUnknown
 
-        for item in liveItems { item.isHidden = !isRunning }
-        rebuildWebMenu()
+        webItem.title = model.activeDashboard.map { "Web 面板 · \($0.title)" } ?? "Web 面板…"
 
-        quitItem.title = (isRunning && model.runningWithTUN) ? "退出界面（TUN 保持运行）" : "退出 SingScope"
-        stopQuitItem.isHidden = !isRunning
+        for item in liveItems {
+            item.isHidden = !isRunning
+            item.isEnabled = !model.busy && !model.statusUnknown
+        }
 
-        let barImage = MenuBarRenderer.image(
-            running: isRunning,
-            tun: isRunning ? model.runningWithTUN : model.tunEnabled,
-            systemProxy: isRunning ? (model.activeSystemProxyService != nil) : model.systemProxyEnabled,
-            error: model.error != nil,
-            rate: isRunning ? model.rate : nil)
-        status.length = NSStatusItem.variableLength
-        button.title = ""
-        button.image = barImage
+        button.image = MenuBarRenderer.image(
+            style: model.barStyle, running: isRunning,
+            error: model.error != nil || model.statusUnknown, rate: model.rate)
         button.imagePosition = .imageOnly
-        button.toolTip = stateItem.title
+        let speed = (isRunning ? model.rate : nil).map { "下载 \(Format.rate($0.down)) · 上传 \(Format.rate($0.up))" } ?? ""
+        let endpoint = isRunning ? "127.0.0.1:\(model.activeMixedPort)" : ""
+        let description = [stateItem.title, speed, endpoint, model.networkStatus, model.error ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        button.toolTip = description
+        button.setAccessibilityLabel(description)
     }
 }

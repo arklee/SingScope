@@ -1,9 +1,9 @@
 # 配置
 
-日常只编辑 `~/Library/Application Support/SingScope/config.json`。菜单里的「编辑配置」用系统默认编辑器打开它。没有文件时，只有主动新建或编辑才会创建直连模板。检查和启动不会悄悄补一份空配置。
+日常只编辑 `~/Library/Application Support/SingScope/config.json`。菜单里的「配置文件 → 编辑 config.json」用系统默认编辑器打开它。没有文件时，只有主动新建或编辑才会创建直连模板。检查和启动不会悄悄补一份空配置。
 
 - 用户维护 sing-box 的 outbounds、dns、route、rule_set、log 等设置。参考 [VLESS Vision](../examples/vless-vision.json) 和下方分流示例。
-- 应用在内存里替换整个 inbounds 和 experimental.clash_api 下的 external_controller、secret。原文保持不变。没有指定时补上 route.find_process，以及未指定 default_interface 时的 auto_detect_interface。
+- 应用在内存中替换 TUN 入站，保留其他入站，必要时补充本机 mixed 入站。应用接管 experimental.clash_api 下的 external_controller、secret。原文保持不变。没有指定时补上 route.find_process，以及 TUN 模式中未指定 default_interface 时的 auto_detect_interface。
 - 导入 JSON 或 JSONC 会复制原文，包括注释和字段顺序。运行前用 Foundation 读取 JSON 对象并生成运行副本，再由内置的 sing-box check 检查。仅支持本地普通文件，最大 8 MB。相对路径从主配置目录解析，导入不会复制旁边的规则集。先把依赖文件放好。
 - 导入需通过检查并确认。覆盖前备份到 `config.previous.json`，可用「恢复上一版」交换。编辑器直接保存不创建历史版本。运行中的连接继续用旧配置，重启后才读新文件。
 - 0.6 升级时，先把同目录旧的 `config.json` 改名为 `config.legacy.json`，再将 `tun.json` 改名为 `config.json`。若备份重名，停止迁移并提示。旧 `tun.previous.json` 在目标不存在时迁为 `config.previous.json`。没有 `tun.json` 时保留现有 `config.json`。所有备份都不参与启动或合并。若手写过旧版扩展字段 `recovery_url`，需删掉这个字段。
@@ -27,6 +27,6 @@ curl -fL https://raw.githubusercontent.com/SagerNet/sing-geoip/c948ee42f8a031c96
 
 ## 系统 DNS 的边界
 
-应用不写 macOS 的 DNS 设置。TUN 的 IPv4 和 IPv6 分段路由不会覆盖更具体的局域网路由。若 DHCP 提供的 DNS 是局域网网关，发给网关的请求可能直接走 Wi-Fi。此时 `hijack-dns` 看不到该查询。内核仍能对进入隧道的连接嗅探域名、按 IP 分流，不能据此断言系统解析已按上述规则执行。
+仅 TUN 模式且配置含非空 dns.servers 时，后台助手会将当前物理网络服务的 DNS 临时设为 172.29.255.2。普通代理和未配置 DNS 的 TUN 保持系统 DNS。应用会将 local 上游在运行副本中改成指向物理解析器的 UDP 上游，避免指回本机隧道。优先读取网络服务 DNS 和 DHCP 信息，找不到可用地址时沿用 223.5.5.5 兜底。未配置 hijack-dns 动作时会补充 TCP 和 UDP 53 端口规则。应用自带的加密 DNS 仍可能绕过这组规则。
 
-验证时先用 `scutil --dns` 查看实际解析器，再用 `route -n get <DNS地址>` 检查路径。可对一个确认路由经过本应用 utun 的公网解析器执行指定服务器的普通 53 端口查询，配合内核日志检查 DNS 分流。该测试只验证经过隧道的请求。另用默认系统解析器测试，分别记录结果。不要把两种结果混用。
+验证时用 scutil --dns 检查实际解析器，再检查默认系统解析请求及内核日志。停止后复核原网络服务 DNS。切网、恢复失败和其他程序修改系统设置时的处理见 [恢复策略](RECOVERY.md)。

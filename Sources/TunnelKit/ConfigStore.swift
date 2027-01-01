@@ -8,7 +8,7 @@ public actor ConfigStore {
         directory: URL.applicationSupportDirectory.appending(path: "SingScope"),
         binary: Bundle.main.bundleURL.appending(path: "Contents/Helpers/sing-box"))
 
-    private let directory: URL
+    package nonisolated let directory: URL
     private let binary: URL
     private var file: URL { directory.appending(path: "config.json") }
     private var previous: URL { directory.appending(path: "config.previous.json") }
@@ -45,7 +45,8 @@ public actor ConfigStore {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= TunnelProfile.limit
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+            info.st_size <= TunnelProfile.limit
         else { throw TunnelError("配置必须是普通文件，最大 8 MB。") }
         let data = handle.readData(ofLength: TunnelProfile.limit + 1)
         guard data.count <= TunnelProfile.limit else { throw TunnelError("配置超过 8 MB。") }
@@ -57,7 +58,7 @@ public actor ConfigStore {
         return try read(file)
     }
 
-    private func write(_ data: Data, to target: URL, replace: Bool) throws {
+    private func ensureDirectory() throws {
         let fm = FileManager.default
         try fm.createDirectory(
             at: directory, withIntermediateDirectories: true,
@@ -67,6 +68,11 @@ public actor ConfigStore {
             (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid()
         else { throw TunnelError("请检查配置目录的所有者和类型。") }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    }
+
+    private func write(_ data: Data, to target: URL, replace: Bool) throws {
+        try ensureDirectory()
+        let fm = FileManager.default
         let temp = directory.appending(path: ".import-" + UUID().uuidString)
         let fd = open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw TunnelError("无法写入临时配置。") }
@@ -84,14 +90,19 @@ public actor ConfigStore {
         return file
     }
 
-    public func checked(options: TunnelProfile.RuntimeOptions) throws -> (raw: Data, plan: TunnelProfile.Prepared) {
+    public func checked(options: TunnelProfile.RuntimeOptions) throws -> (
+        raw: Data, plan: TunnelProfile.Prepared
+    ) {
         guard let data = try existing() else { throw TunnelError("请先导入或创建 config.json。") }
         let plan = try verify(data, options: options)
         return (data, plan)
     }
 
-    private func verify(_ data: Data, options: TunnelProfile.RuntimeOptions) throws -> TunnelProfile.Prepared {
+    private func verify(_ data: Data, options: TunnelProfile.RuntimeOptions) throws
+        -> TunnelProfile.Prepared
+    {
         let plan = try TunnelProfile.prepare(data, options: options)
+        try ensureDirectory()
         try CoreCheck.validate(plan.config, binary: binary, directory: directory)
         return plan
     }
@@ -100,7 +111,8 @@ public actor ConfigStore {
         let original = try existing()
         let incoming = try read(source ?? previous)
         let plan = try verify(incoming, options: options)
-        let modeNote = plan.tunEnabled ? "已通过 sing-box 检查（含 TUN 与本机代理）" : "已通过 sing-box 检查（本机代理 \(plan.mixedPort)）"
+        let modeNote =
+            plan.tunEnabled ? "已通过 sing-box 检查（含 TUN 与本机代理）" : "已通过 sing-box 检查（本机代理 \(plan.mixedPort)）"
         let summary = source == nil ? "恢复 config.previous.json · \(modeNote)" : "导入配置 · \(modeNote)"
         return Candidate(
             summary: summary,

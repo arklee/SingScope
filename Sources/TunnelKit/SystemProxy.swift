@@ -1,7 +1,6 @@
 import Foundation
-import SystemConfiguration
 
-public struct ProxyEndpoint: Sendable, Equatable {
+public struct ProxyEndpoint: Codable, Sendable, Equatable {
     public let enabled: Bool
     public let server: String
     public let port: UInt16
@@ -13,12 +12,15 @@ public struct ProxyEndpoint: Sendable, Equatable {
     }
 }
 
-public struct SystemProxySnapshot: Sendable, Equatable {
+public struct SystemProxySnapshot: Codable, Sendable, Equatable {
     public let service: String
     public let web: ProxyEndpoint
     public let secureWeb: ProxyEndpoint
     public let socks: ProxyEndpoint
     public let bypassDomains: [String]
+    // Absent in older backup files.
+    var applied: ProxyEndpoint?
+    var pendingDisable: [String]?
 }
 
 public actor SystemProxyManager {
@@ -27,15 +29,26 @@ public actor SystemProxyManager {
         "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
     ]
 
-    private var savedSnapshot: SystemProxySnapshot?
-    public var isApplied: Bool { savedSnapshot != nil }
-    public var appliedService: String? { savedSnapshot?.service }
+    private let backup: NetworkBackup<SystemProxySnapshot>
+    private let network: NetworkSettings
+    private var pendingMigration: ProxyEndpoint?
 
-    public init() {}
+    public init(
+        backupURL: URL = URL.applicationSupportDirectory.appending(path: "SingScope/proxy-backup.json")
+    ) {
+        self.init(backupURL: backupURL, network: .live)
+    }
 
-    // MARK: - Pure parsers (easy to unit test without touching host network)
+    init(backupURL: URL, network: NetworkSettings) {
+        backup = NetworkBackup(url: backupURL)
+        self.network = network
+    }
 
-    public static func serviceName(forDevice device: String, from serviceOrderOutput: String) -> String? {
+    // MARK: - Pure parsers
+
+    public static func serviceName(forDevice device: String, from serviceOrderOutput: String)
+        -> String?
+    {
         var currentService: String?
         for rawLine in serviceOrderOutput.split(separator: "\n") {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -48,7 +61,7 @@ public actor SystemProxyManager {
                 continue
             }
             if let service = currentService,
-                line.contains("Device: \(device)")
+                line.hasSuffix("Device: \(device))")
             {
                 return service
             }
@@ -77,7 +90,9 @@ public actor SystemProxyManager {
 
     public static func parseBypassDomains(_ output: String) -> [String] {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty || trimmed.localizedCaseInsensitiveContains("There aren't any bypass domains") {
+        if trimmed.isEmpty
+            || trimmed.localizedCaseInsensitiveContains("There aren't any bypass domains")
+        {
             return []
         }
         return trimmed.split(separator: "\n")
@@ -85,113 +100,153 @@ public actor SystemProxyManager {
             .filter { !$0.isEmpty }
     }
 
-    // MARK: - Enable / Restore
+    private static let types = ["webproxy", "securewebproxy", "socksfirewallproxy"]
+
+    private func endpoint(_ type: String, service: String, takingOver: Bool = false) throws
+        -> ProxyEndpoint
+    {
+        let raw = try network.run(["-get" + type, service])
+        guard raw.hasPrefix("Enabled: Yes") || raw.hasPrefix("Enabled: No"),
+            raw.contains("Server:"), raw.contains("Port:")
+        else {
+            throw TunnelError("无法读取 \(service) 的系统代理设置。")
+        }
+        if takingOver && raw.contains("Authenticated Proxy Enabled: 1") {
+            throw TunnelError("检测到需要认证的系统代理，无法完整备份凭据，已取消接管。")
+        }
+        return Self.parseProxyState(raw)
+    }
+
+    private func bypass(_ service: String) throws -> [String] {
+        Self.parseBypassDomains(try network.run(["-getproxybypassdomains", service]))
+    }
+
+    private func capture(_ service: String, takingOver: Bool = false) throws -> SystemProxySnapshot {
+        try SystemProxySnapshot(
+            service: service, web: endpoint("webproxy", service: service, takingOver: takingOver),
+            secureWeb: endpoint("securewebproxy", service: service, takingOver: takingOver),
+            socks: endpoint("socksfirewallproxy", service: service, takingOver: takingOver),
+            bypassDomains: bypass(service))
+    }
+
+    private func matches(_ snap: SystemProxySnapshot, _ target: ProxyEndpoint) -> Bool {
+        [snap.web, snap.secureWeb, snap.socks].allSatisfy { $0 == target }
+    }
 
     public func enable(host: String = "127.0.0.1", port: UInt16) throws -> String {
-        let service = try savedSnapshot?.service ?? activeServiceName()
-        if savedSnapshot == nil {
-            savedSnapshot = try capture(service: service)
+        pendingMigration = nil
+        let service = try network.primary()
+        let target = ProxyEndpoint(enabled: true, server: host, port: port)
+        if let previous = try backup.load() {
+            if previous.service == service, previous.applied == target,
+                matches(try capture(service), target)
+            {
+                return service
+            }
+            try disable()
         }
-        let portString = String(port)
-        try run(["-setwebproxy", service, host, portString])
-        try run(["-setwebproxystate", service, "on"])
-        try run(["-setsecurewebproxy", service, host, portString])
-        try run(["-setsecurewebproxystate", service, "on"])
-        try run(["-setsocksfirewallproxy", service, host, portString])
-        try run(["-setsocksfirewallproxystate", service, "on"])
-        try run(["-setproxybypassdomains", service] + Self.defaultBypassDomains)
-        return service
+        var original = try capture(service, takingOver: true)
+        original.applied = target
+        try backup.save(original)
+        do {
+            for type in Self.types {
+                _ = try network.run(["-set" + type, service, host, String(port)])
+                _ = try network.run(["-set" + type + "state", service, "on"])
+            }
+            _ = try network.run(["-setproxybypassdomains", service] + Self.defaultBypassDomains)
+            guard matches(try capture(service), target) else { throw TunnelError("系统代理未生效。") }
+            return service
+        } catch {
+            let cause = error.localizedDescription
+            do { try disable() } catch {
+                throw TunnelError(cause + " 还原失败：" + error.localizedDescription)
+            }
+            throw TunnelError(cause)
+        }
+    }
+
+    /// Recheck on wake and migrate only a lease we still own. Never override a manual change.
+    public func reconcile(port: UInt16) throws -> String? {
+        if let pendingMigration, pendingMigration.port == port {
+            return try migrate(pendingMigration)
+        }
+        guard let snap = try backup.load(), let applied = snap.applied, applied.port == port else {
+            return nil
+        }
+        let current = try capture(snap.service)
+        guard matches(current, applied) else {
+            try disable()
+            return nil
+        }
+        if try network.primary() == snap.service { return snap.service }
+        return try migrate(applied)
+    }
+
+    private func migrate(_ applied: ProxyEndpoint) throws -> String {
+        do {
+            let service = try enable(host: applied.server, port: applied.port)
+            pendingMigration = nil
+            return service
+        } catch {
+            // The old service may already have been restored. Retry a transient failure
+            // on the destination without treating the absent backup as an external edit.
+            pendingMigration = applied
+            throw error
+        }
     }
 
     public func disable() throws {
-        if let snap = savedSnapshot {
-            savedSnapshot = nil
-            try restore(snap)
-            return
+        pendingMigration = nil
+        guard var original = try backup.load() else { return }
+        let service = original.service
+        // Legacy backups didn't record a port. Only accept a complete default installation.
+        let target =
+            original.applied
+            ?? ProxyEndpoint(enabled: true, server: "127.0.0.1", port: TunnelProfile.defaultMixedPort)
+        if original.applied == nil {
+            let current = try capture(service)
+            guard matches(current, target), current.bypassDomains == Self.defaultBypassDomains else {
+                throw TunnelError("旧版系统代理备份缺少接管端口，无法确认归属。请检查 \(service) 和 proxy-backup.json。")
+            }
+            original.applied = target
+            try backup.save(original)
         }
-        // Fallback safety: only turn off proxies pointing to 127.0.0.1 so we never disturb Surge or other apps.
-        guard let service = try? activeServiceName(), let current = try? capture(service: service) else {
-            return
+        var failures: [String] = []
+        for (type, prior) in zip(Self.types, [original.web, original.secureWeb, original.socks]) {
+            do {
+                let current = try endpoint(type, service: service)
+                guard current != prior else { continue }
+                let pendingOff =
+                    original.pendingDisable?.contains(type) == true && !prior.enabled
+                    && current.enabled && current.server == prior.server && current.port == prior.port
+                guard current == target || pendingOff else { continue }
+                if !pendingOff, !prior.server.isEmpty, prior.port > 0 {
+                    if !prior.enabled {
+                        original.pendingDisable = (original.pendingDisable ?? []) + [type]
+                        try backup.save(original)
+                    }
+                    _ = try network.run(["-set" + type, service, prior.server, String(prior.port)])
+                }
+                _ = try network.run(["-set" + type + "state", service, prior.enabled ? "on" : "off"])
+                let restored = try endpoint(type, service: service)
+                guard restored == prior || (!prior.enabled && !restored.enabled && prior.server.isEmpty)
+                else {
+                    throw TunnelError("还原校验失败")
+                }
+            } catch { failures.append(type) }
         }
-        if current.web.enabled && current.web.server == "127.0.0.1" {
-            _ = try? run(["-setwebproxystate", service, "off"])
-        }
-        if current.secureWeb.enabled && current.secureWeb.server == "127.0.0.1" {
-            _ = try? run(["-setsecurewebproxystate", service, "off"])
-        }
-        if current.socks.enabled && current.socks.server == "127.0.0.1" {
-            _ = try? run(["-setsocksfirewallproxystate", service, "off"])
-        }
-    }
-
-    private func capture(service: String) throws -> SystemProxySnapshot {
-        let web = Self.parseProxyState(try run(["-getwebproxy", service]))
-        let secureWeb = Self.parseProxyState(try run(["-getsecurewebproxy", service]))
-        let socks = Self.parseProxyState(try run(["-getsocksfirewallproxy", service]))
-        let bypass = Self.parseBypassDomains(try run(["-getproxybypassdomains", service]))
-        return SystemProxySnapshot(
-            service: service, web: web, secureWeb: secureWeb, socks: socks, bypassDomains: bypass)
-    }
-
-    private func restore(_ snap: SystemProxySnapshot) throws {
-        try restoreEndpoint(snap.web, setArgs: ["-setwebproxy", snap.service], stateArgs: ["-setwebproxystate", snap.service])
-        try restoreEndpoint(
-            snap.secureWeb, setArgs: ["-setsecurewebproxy", snap.service],
-            stateArgs: ["-setsecurewebproxystate", snap.service])
-        try restoreEndpoint(
-            snap.socks, setArgs: ["-setsocksfirewallproxy", snap.service],
-            stateArgs: ["-setsocksfirewallproxystate", snap.service])
-        if snap.bypassDomains.isEmpty {
-            _ = try? run(["-setproxybypassdomains", snap.service, "Empty"])
-        } else {
-            _ = try? run(["-setproxybypassdomains", snap.service] + snap.bypassDomains)
-        }
-    }
-
-    private func restoreEndpoint(_ ep: ProxyEndpoint, setArgs: [String], stateArgs: [String]) throws {
-        if !ep.server.isEmpty && ep.port > 0 {
-            _ = try? run(setArgs + [ep.server, String(ep.port)])
-        }
-        _ = try? run(stateArgs + [ep.enabled ? "on" : "off"])
-    }
-
-    private func activeServiceName() throws -> String {
-        let order = try run(["-listnetworkserviceorder"])
-        for family in ["IPv4", "IPv6"] {
-            if let dict = SCDynamicStoreCopyValue(nil, "State:/Network/Global/\(family)" as CFString) as? [String: Any],
-                let device = dict["PrimaryInterface"] as? String,
-                !["lo", "utun", "tun", "ipsec", "ppp"].contains(where: device.hasPrefix),
-                let name = Self.serviceName(forDevice: device, from: order)
+        do {
+            if try bypass(service) == Self.defaultBypassDomains,
+                original.bypassDomains != Self.defaultBypassDomains
             {
-                return name
+                let values = original.bypassDomains.isEmpty ? ["Empty"] : original.bypassDomains
+                _ = try network.run(["-setproxybypassdomains", service] + values)
+                guard try bypass(service) == original.bypassDomains else { throw TunnelError("还原校验失败") }
             }
+        } catch { failures.append("绕过列表") }
+        guard failures.isEmpty else {
+            throw TunnelError("\(service) 代理恢复失败（\(failures.joined(separator: "、"))），已保留备份，请重试修复网络。")
         }
-        let services = try run(["-listallnetworkservices"])
-        for candidate in ["Wi-Fi", "Ethernet", "USB 10/100/1000 LAN"] {
-            if services.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == candidate }) {
-                return candidate
-            }
-        }
-        throw TunnelError("未找到可用的物理网络服务。")
-    }
-
-    @discardableResult
-    private func run(_ arguments: [String]) throws -> String {
-        let process = Process()
-        let out = Pipe()
-        let err = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-        process.arguments = arguments
-        process.standardOutput = out
-        process.standardError = err
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            let detail = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw TunnelError(detail.isEmpty ? "networksetup 调用失败（\(arguments.first ?? "")）。" : detail)
-        }
-        return String(decoding: data, as: UTF8.self)
+        try backup.clear()
     }
 }

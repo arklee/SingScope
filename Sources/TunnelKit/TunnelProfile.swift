@@ -27,19 +27,22 @@ public enum TunnelProfile {
         public var controllerPort: UInt16
         public var secret: String
         public var localDNSFallback: String?
+        public var externalUIPath: String?
 
         public init(
             tunEnabled: Bool,
             mixedPort: UInt16 = TunnelProfile.defaultMixedPort,
             controllerPort: UInt16 = TunnelProfile.port,
             secret: String,
-            localDNSFallback: String? = nil
+            localDNSFallback: String? = nil,
+            externalUIPath: String? = nil
         ) {
             self.tunEnabled = tunEnabled
             self.mixedPort = mixedPort
             self.controllerPort = controllerPort
             self.secret = secret
             self.localDNSFallback = localDNSFallback
+            self.externalUIPath = externalUIPath
         }
     }
 
@@ -49,7 +52,8 @@ public enum TunnelProfile {
         public let controllerPort: UInt16
         public let tunEnabled: Bool
         public let hasDNS: Bool
-        public let hasUserExternalUI: Bool
+        public let usesPhysicalDNS: Bool
+        public let hasExternalUI: Bool
     }
 
     typealias Object = [String: Any]
@@ -113,7 +117,9 @@ public enum TunnelProfile {
         if route["find_process"] == nil {
             route["find_process"] = true
         }
-        if options.tunEnabled && route["auto_detect_interface"] == nil && route["default_interface"] == nil {
+        if options.tunEnabled && route["auto_detect_interface"] == nil
+            && route["default_interface"] == nil
+        {
             route["auto_detect_interface"] = true
         }
 
@@ -121,11 +127,13 @@ public enum TunnelProfile {
         // `type: "local"` DNS server in-memory to direct UDP against the real physical DNS
         // so queries do not loop back through mDNSResponder into the TUN interface.
         var hasDNS = false
+        var usesPhysicalDNS = false
         if var dns = root["dns"] as? Object, var servers = dns["servers"] as? [Object], !servers.isEmpty {
             hasDNS = true
             if options.tunEnabled, let fallback = options.localDNSFallback, !fallback.isEmpty {
                 servers = servers.map { server in
                     guard (server["type"] as? String)?.lowercased() == "local" else { return server }
+                    usesPhysicalDNS = true
                     var rewritten: Object = ["type": "udp", "server": fallback]
                     if let tag = server["tag"] { rewritten["tag"] = tag }
                     if let detour = server["detour"] { rewritten["detour"] = detour }
@@ -148,15 +156,13 @@ public enum TunnelProfile {
 
         var exp = root["experimental"] as? Object ?? Object()
         var api = exp["clash_api"] as? Object ?? Object()
-        let hasUserExternalUI = (api["external_ui"] as? String)?.isEmpty == false
+        let userExternalUI = (api["external_ui"] as? String)?.isEmpty == false
+        if !userExternalUI, let path = options.externalUIPath, !path.isEmpty {
+            api["external_ui"] = path
+        }
+        let hasExternalUI = (api["external_ui"] as? String)?.isEmpty == false
         api["external_controller"] = "127.0.0.1:\(options.controllerPort)"
         api["secret"] = options.secret
-        if api["access_control_allow_origin"] == nil {
-            api["access_control_allow_origin"] = ["*"]
-        }
-        if api["access_control_allow_private_network"] == nil {
-            api["access_control_allow_private_network"] = true
-        }
         exp["clash_api"] = api
         root["experimental"] = exp
 
@@ -168,12 +174,15 @@ public enum TunnelProfile {
             controllerPort: options.controllerPort,
             tunEnabled: options.tunEnabled,
             hasDNS: hasDNS,
-            hasUserExternalUI: hasUserExternalUI)
+            usesPhysicalDNS: usesPhysicalDNS,
+            hasExternalUI: hasExternalUI)
     }
 
     private static func portValue(_ raw: Any?) -> UInt16? {
         if let n = raw as? Int, n > 0, n <= Int(UInt16.max) { return UInt16(n) }
-        if let n = raw as? NSNumber, n.intValue > 0, n.intValue <= Int(UInt16.max) { return UInt16(n.intValue) }
+        if let n = raw as? NSNumber, n.intValue > 0, n.intValue <= Int(UInt16.max) {
+            return UInt16(n.intValue)
+        }
         return nil
     }
 }

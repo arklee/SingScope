@@ -2,7 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release
-if [[ ! -x .build/sing-box ]]; then scripts/core.sh; fi
+for src in scripts/core.sh scripts/monitor-overlay.py packaging/monitor/*.go; do
+    if [[ ! -x .build/sing-box || "$src" -nt .build/sing-box ]]; then scripts/core.sh; break; fi
+done
 .build/sing-box version | grep -q 'with_clash_api' || { echo "Run scripts/core.sh first" >&2; exit 1; }
 mkdir -p dist
 stage=$(mktemp -d "$PWD/dist/build.XXXXXX")

@@ -34,7 +34,9 @@ public enum HelperInstaller {
             let info = infoCF as? [String: Any]
         else { return nil }
 
-        if let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate], let leaf = certs.first {
+        if let certs = info[kSecCodeInfoCertificates as String] as? [SecCertificate],
+            let leaf = certs.first
+        {
             let der = SecCertificateCopyData(leaf) as Data
             let sha1 = Insecure.SHA1.hash(data: der).map { String(format: "%02x", $0) }.joined()
             return "leaf-" + sha1
@@ -55,7 +57,10 @@ public enum HelperInstaller {
         guard let plistData else { return .notInstalled }
         guard binariesPresent,
             let expectedDigest,
-            let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+            let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil)
+                as? [String: Any],
+            let environment = plist["EnvironmentVariables"] as? [String: String],
+            environment["SINGSCOPE_HELPER_PROTOCOL"] == "3",
             let args = plist["ProgramArguments"] as? [String],
             args.count == 3,
             args[0] == daemonPath,
@@ -94,8 +99,7 @@ public enum HelperInstaller {
             throw TunnelError("应用内缺少 TUN 后台助手组件，请重新构建 SingScope.app。")
         }
 
-        let cmd =
-            "/bin/sh \(shellEscape(script.path)) install \(uid) \(shellEscape(digest)) \(shellEscape(helpers.path))"
+        let cmd = "/bin/sh \(shellEscape(script.path)) install \(uid) \(shellEscape(digest))"
         try await runPrivileged(cmd, prompt: "SingScope 需要管理员权限来安装或更新 TUN 后台助手。")
     }
 
@@ -113,7 +117,8 @@ public enum HelperInstaller {
     }
 
     public static func appleScriptStringLiteral(_ value: String) -> String {
-        let escaped = value
+        let escaped =
+            value
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
@@ -133,7 +138,8 @@ public enum HelperInstaller {
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             guard proc.terminationStatus == 0 else {
-                let message = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let message = String(decoding: errData, as: UTF8.self).trimmingCharacters(
+                    in: .whitespacesAndNewlines)
                 if message.contains("(-128)") || message.localizedCaseInsensitiveContains("User canceled") {
                     throw CancellationError()
                 }

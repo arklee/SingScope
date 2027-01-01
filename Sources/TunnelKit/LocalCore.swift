@@ -8,18 +8,19 @@ public actor LocalCore {
         public let secret: String
         public let controllerPort: UInt16
         public let mixedPort: UInt16
-        public let hasUserExternalUI: Bool
+        public let hasExternalUI: Bool
     }
 
     private let binary: URL
     private let directory: URL
-    private var process: Process?
+    private(set) var process: Process?
+    private var terminating: Task<Void, Never>?
     private var output: CoreOutput?
     private var secret = ""
     private var runningControllerPort: UInt16 = TunnelProfile.port
     private var runningMixedPort: UInt16 = TunnelProfile.defaultMixedPort
-    private var intentionalStop = false
-    private var onUnexpectedExit: (@Sendable (String) -> Void)?
+    private var session: TunnelProfile.Prepared?
+    public var hasSession: Bool { session != nil }
 
     public init(
         binary: URL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/sing-box"),
@@ -27,10 +28,6 @@ public actor LocalCore {
     ) {
         self.binary = binary
         self.directory = directory
-    }
-
-    public func setExitHandler(_ handler: (@Sendable (String) -> Void)?) {
-        self.onUnexpectedExit = handler
     }
 
     public var isRunning: Bool {
@@ -46,19 +43,18 @@ public actor LocalCore {
     }
 
     public func start(raw: Data, mixedPort: UInt16) async throws -> StartResult {
-        if process?.isRunning == true {
-            await stop()
-        }
-        intentionalStop = false
+        await stop()
         let token = UUID().uuidString + UUID().uuidString
         let controllerPort = try TunnelGuard.pickFreePort(preferred: TunnelProfile.port)
+        let uiPath = WebUIManager.activeRelativePath(in: directory)
         let prepared = try TunnelProfile.prepare(
             raw,
             options: .init(
                 tunEnabled: false,
                 mixedPort: mixedPort,
                 controllerPort: controllerPort,
-                secret: token))
+                secret: token,
+                externalUIPath: uiPath))
         try TunnelGuard.checkPort(prepared.mixedPort, label: "本机代理")
 
         let bin = binary
@@ -67,6 +63,29 @@ public actor LocalCore {
             try CoreCheck.validate(prepared.config, binary: bin, directory: workDir)
         }.value
 
+        try await launch(prepared, token: token)
+        session = prepared
+        secret = token
+        runningControllerPort = controllerPort
+        runningMixedPort = prepared.mixedPort
+        return StartResult(
+            secret: token, controllerPort: controllerPort, mixedPort: prepared.mixedPort,
+            hasExternalUI: prepared.hasExternalUI)
+    }
+
+    public func recover() async throws {
+        guard let prepared = session else { throw CancellationError() }
+        let token = secret
+        await terminateChild()
+        try Task.checkCancellation()
+        guard session != nil, token == secret else { throw CancellationError() }
+        try TunnelGuard.checkPort(prepared.controllerPort, label: "控制器")
+        try TunnelGuard.checkPort(prepared.mixedPort, label: "本机代理")
+        try await launch(prepared, token: token)
+    }
+
+    private func launch(_ prepared: TunnelProfile.Prepared, token: String) async throws {
+        try Task.checkCancellation()
         let proc = Process()
         proc.executableURL = binary
         proc.arguments = ["run", "--disable-color", "-c", "stdin"]
@@ -75,70 +94,49 @@ public actor LocalCore {
         output = capture
         process = proc
 
-        proc.terminationHandler = { [weak self] terminated in
-            Task {
-                await self?.handleExit(terminated)
-            }
+        do { try CoreCheck.feed(prepared.config, to: proc, output: capture) } catch {
+            await terminateChild()
+            throw error
         }
-
-        try CoreCheck.feed(prepared.config, to: proc, output: capture)
-        let api = Controller(port: controllerPort, secret: token)
+        let api = Controller(port: prepared.controllerPort, secret: token)
         let deadline = ContinuousClock.now + .seconds(6)
-        while proc.isRunning && ContinuousClock.now < deadline {
-            if await api.alive() {
-                secret = token
-                runningControllerPort = controllerPort
-                runningMixedPort = prepared.mixedPort
-                return StartResult(
-                    secret: token,
-                    controllerPort: controllerPort,
-                    mixedPort: prepared.mixedPort,
-                    hasUserExternalUI: prepared.hasUserExternalUI)
-            }
+        while process === proc && proc.isRunning && !Task.isCancelled && ContinuousClock.now < deadline {
+            if await api.alive(), process === proc, proc.isRunning, !Task.isCancelled { return }
             await Task.detached { try? await Task.sleep(for: .milliseconds(120)) }.value
         }
 
         let detail = capture.text(afterExit: !proc.isRunning, limit: 2048)
-        await stop()
+        if process === proc { await terminateChild() }
         throw TunnelError(detail.isEmpty ? "sing-box 未能在预期时间内就绪。" : detail)
     }
 
     public func stop() async {
-        intentionalStop = true
-        guard let proc = process else {
-            secret = ""
+        session = nil
+        secret = ""
+        await terminateChild()
+    }
+
+    private func terminateChild() async {
+        if let terminating {
+            await terminating.value
             return
         }
+        guard let proc = process else { return }
         process = nil
-        if proc.isRunning {
+        let cleanup = Task.detached {
+            guard proc.isRunning else { return }
             proc.terminate()
             let end = ContinuousClock.now + .seconds(5)
             while proc.isRunning && ContinuousClock.now < end {
-                await Task.detached { try? await Task.sleep(for: .milliseconds(50)) }.value
+                try? await Task.sleep(for: .milliseconds(50))
             }
             if proc.isRunning {
                 kill(proc.processIdentifier, SIGKILL)
                 proc.waitUntilExit()
             }
         }
-        secret = ""
-    }
-
-    /// Best-effort synchronous cleanup for application termination.
-    public nonisolated func terminateImmediately() {
-        Task { await self.stop() }
-    }
-
-    private func handleExit(_ terminated: Process) {
-        guard process === terminated else { return }
-        process = nil
-        let wasIntentional = intentionalStop
-        secret = ""
-        guard !wasIntentional else { return }
-        let detail = output?.text(afterExit: true, limit: 1024) ?? ""
-        let message = detail.isEmpty
-            ? "sing-box 已退出（状态码 \(terminated.terminationStatus)）。"
-            : detail
-        onUnexpectedExit?(message)
+        terminating = cleanup
+        await cleanup.value
+        terminating = nil
     }
 }

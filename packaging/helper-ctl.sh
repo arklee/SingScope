@@ -20,10 +20,9 @@ wait_for_exit() {
 
 case "${1:-}" in
     install)
-        test "$#" -eq 4 || { echo "Usage: helper-ctl.sh install <uid> <digest> <helpers_dir>" >&2; exit 64; }
+        test "$#" -eq 3 || { echo "Usage: helper-ctl.sh install <uid> <digest>" >&2; exit 64; }
         uid="$2"
         digest="$3"
-        src="$4"
 
         case "$uid" in
             ''|*[!0-9]*) echo "Invalid UID." >&2; exit 64 ;;
@@ -35,8 +34,12 @@ case "${1:-}" in
             exit 64
         }
 
-        test -f "$src/TunnelDaemon" && test -f "$src/sing-box" || {
-            echo "Helper binaries missing from app bundle." >&2
+        script_dir=$(cd "$(dirname "$0")" && pwd)
+        src=$(cd "$script_dir/../Helpers" && pwd)
+
+        test ! -L "$src/TunnelDaemon" && test -f "$src/TunnelDaemon" &&
+        test ! -L "$src/sing-box" && test -f "$src/sing-box" || {
+            echo "Helper binaries missing or invalid in app bundle." >&2
             exit 66
         }
 
@@ -60,6 +63,7 @@ case "${1:-}" in
 <string>$dir/TunnelDaemon</string>
 <string>$uid</string><string>$digest</string>
 </array>
+<key>EnvironmentVariables</key><dict><key>SINGSCOPE_HELPER_PROTOCOL</key><string>3</string></dict>
 <key>MachServices</key><dict><key>$label</key><true/></dict>
 <key>ExitTimeOut</key><integer>20</integer>
 <key>Umask</key><integer>63</integer>
@@ -71,6 +75,11 @@ PLIST
         ;;
     uninstall)
         wait_for_exit
+        if test -f "$dir/dns-backup.json"; then
+            /bin/launchctl bootstrap system "$plist" >/dev/null 2>&1 || true
+            echo "仍有 DNS 备份，请先修复网络设置，再卸载助手。" >&2
+            exit 1
+        fi
         /bin/rm -f "$plist" "$dir/TunnelDaemon" "$dir/sing-box" "$dir/$label.plist"
         /bin/rmdir "$dir" 2>/dev/null || true
         /usr/sbin/pkgutil --forget "$label" >/dev/null 2>&1 || true

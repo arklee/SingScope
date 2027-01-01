@@ -11,7 +11,7 @@ private typealias Object = [String: Any]
         options: .init(tunEnabled: false, mixedPort: 7890, secret: "test"))
     #expect(!plan.tunEnabled)
     #expect(plan.mixedPort == 7890)
-    #expect(!plan.hasUserExternalUI)
+    #expect(!plan.hasExternalUI)
     let root = try #require(JSONSerialization.jsonObject(with: plan.config) as? Object)
     let inbounds = try #require(root["inbounds"] as? [Object])
     #expect(inbounds.count == 1)
@@ -39,11 +39,12 @@ private typealias Object = [String: Any]
         raw, options: .init(tunEnabled: true, mixedPort: 7890, secret: "new"))
     #expect(plan.tunEnabled)
     #expect(plan.mixedPort == 10808)
-    #expect(plan.hasUserExternalUI)
+    #expect(plan.hasExternalUI)
     let root = try #require(JSONSerialization.jsonObject(with: plan.config) as? Object)
     let inbounds = try #require(root["inbounds"] as? [Object])
     #expect(inbounds.count == 2)
-    #expect(inbounds.contains { $0["type"] as? String == "mixed" && $0["listen_port"] as? Int == 10808 })
+    #expect(
+        inbounds.contains { $0["type"] as? String == "mixed" && $0["listen_port"] as? Int == 10808 })
     let tun = try #require(inbounds.first { $0["type"] as? String == "tun" })
     #expect(tun["auto_route"] as? Bool == true)
     #expect(tun["dns_mode"] == nil)
@@ -176,33 +177,45 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
     let digest = "0123456789abcdef0123456789abcdef01234567"
     let daemonPath = "/Library/PrivilegedHelperTools/\(TunnelID.service)/TunnelDaemon"
     let validPlist = try PropertyListSerialization.data(
-        fromPropertyList: ["ProgramArguments": [daemonPath, "501", digest]],
+        fromPropertyList: [
+            "ProgramArguments": [daemonPath, "501", digest],
+            "EnvironmentVariables": ["SINGSCOPE_HELPER_PROTOCOL": "3"],
+        ],
         format: .xml, options: 0)
 
     #expect(
         HelperInstaller.evaluateStatus(
-            plistData: nil, expectedUID: 501, expectedDigest: digest, binariesPresent: false) == .notInstalled)
+            plistData: nil, expectedUID: 501, expectedDigest: digest, binariesPresent: false)
+            == .notInstalled)
     #expect(
         HelperInstaller.evaluateStatus(
-            plistData: validPlist, expectedUID: 501, expectedDigest: digest, binariesPresent: true) == .ready)
-    #expect(
-        HelperInstaller.evaluateStatus(
-            plistData: validPlist, expectedUID: 501, expectedDigest: digest.uppercased(), binariesPresent: true)
+            plistData: validPlist, expectedUID: 501, expectedDigest: digest, binariesPresent: true)
             == .ready)
     #expect(
         HelperInstaller.evaluateStatus(
-            plistData: validPlist, expectedUID: 501, expectedDigest: "ffffffffffffffffffffffffffffffffffffffff",
+            plistData: validPlist, expectedUID: 501, expectedDigest: digest.uppercased(),
+            binariesPresent: true)
+            == .ready)
+    #expect(
+        HelperInstaller.evaluateStatus(
+            plistData: validPlist, expectedUID: 501,
+            expectedDigest: "ffffffffffffffffffffffffffffffffffffffff",
             binariesPresent: true) == .outdated)
     #expect(
         HelperInstaller.evaluateStatus(
-            plistData: validPlist, expectedUID: 502, expectedDigest: digest, binariesPresent: true) == .outdated)
+            plistData: validPlist, expectedUID: 502, expectedDigest: digest, binariesPresent: true)
+            == .outdated)
     #expect(
         HelperInstaller.evaluateStatus(
-            plistData: validPlist, expectedUID: 501, expectedDigest: digest, binariesPresent: false) == .outdated)
+            plistData: validPlist, expectedUID: 501, expectedDigest: digest, binariesPresent: false)
+            == .outdated)
 
-    #expect(HelperInstaller.shellEscape("/Applications/Sing Scope.app") == "'/Applications/Sing Scope.app'")
+    #expect(
+        HelperInstaller.shellEscape("/Applications/Sing Scope.app") == "'/Applications/Sing Scope.app'")
     #expect(HelperInstaller.shellEscape("a'b") == "'a'\\''b'")
-    #expect(HelperInstaller.appleScriptStringLiteral("echo \"hi\" \\ test") == "\"echo \\\"hi\\\" \\\\ test\"")
+    #expect(
+        HelperInstaller.appleScriptStringLiteral("echo \"hi\" \\ test")
+            == "\"echo \\\"hi\\\" \\\\ test\"")
 }
 
 @Test func pickFreePortFallsBackWhenBusy() throws {
@@ -232,12 +245,19 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
 
 @Test func dnsSelectionAndInMemoryRewrite() throws {
     #expect(TunnelDNSManager.parseDNSServers("There aren't any DNS Servers set on Wi-Fi.") == [])
+    #expect(
+        TunnelDNSManager.selectPhysicalDNS(from: ["::1", "fe80::1", "2001:db8::2"]) == "2001:db8::2")
     #expect(TunnelDNSManager.parseDNSServers("172.29.255.2\n") == ["172.29.255.2"])
     #expect(
         TunnelDNSManager.selectPhysicalDNS(from: [
             "198.18.0.2", "172.29.255.2", "127.0.0.1", "fe80::1", "192.168.0.1", "1.1.1.1",
         ]) == "192.168.0.1")
     #expect(TunnelDNSManager.selectPhysicalDNS(from: ["198.18.0.2", "fe80::1"]) == nil)
+    #expect(
+        TunnelDNSManager.sanitizeOriginalDNS(["198.18.0.2", "172.29.255.2", "127.0.0.1"]) == [])
+    #expect(
+        TunnelDNSManager.sanitizeOriginalDNS(["198.18.0.2", "223.5.5.5", "fe80::1"])
+            == ["223.5.5.5", "fe80::1"])
 
     let raw = Data(
         """
@@ -273,7 +293,36 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
     #expect(rules.first?["action"] as? String == "hijack-dns")
     let api = try #require((doc["experimental"] as? Object)?["clash_api"] as? Object)
     #expect(api["external_controller"] as? String == "127.0.0.1:19095")
+    #expect(api["access_control_allow_origin"] == nil)
+    #expect(api["access_control_allow_private_network"] == nil)
     if let bin = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"] {
         try CoreCheck.validate(prepared.config, binary: URL(fileURLWithPath: bin))
     }
+}
+
+@Test func webUIManagerSelectionAndRemoval() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fm = FileManager.default
+    let zashDir = dir.appending(path: "ui/zashboard")
+    let yacdDir = dir.appending(path: "ui/yacd")
+    try fm.createDirectory(at: zashDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: yacdDir, withIntermediateDirectories: true)
+    try Data("<html></html>".utf8).write(to: zashDir.appending(path: "index.html"))
+    try Data("<html></html>".utf8).write(to: yacdDir.appending(path: "index.html"))
+
+    let manager = WebUIManager(baseDirectory: dir)
+    #expect(await manager.installedDashboards() == [.zashboard, .yacd])
+    try await manager.select(.yacd)
+    #expect(await manager.selectedDashboard() == .yacd)
+    #expect(WebUIManager.activeRelativePath(in: dir) == "ui/yacd")
+
+    try await manager.remove(.yacd)
+    #expect(await manager.installedDashboards() == [.zashboard])
+    #expect(await manager.selectedDashboard() == .zashboard)
+    #expect(WebUIManager.activeRelativePath(in: dir) == "ui/zashboard")
+
+    try await manager.remove(.zashboard)
+    #expect(await manager.installedDashboards().isEmpty)
+    #expect(WebUIManager.activeRelativePath(in: dir) == nil)
 }
