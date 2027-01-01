@@ -29,6 +29,7 @@ private func tunDevice() -> String? {
 
 private actor Engine {
     private let owner: uid_t
+    private let directory: URL
     private let binary = URL(fileURLWithPath: TunnelID.core)
     private var child: Process?
     private var secret = ""
@@ -40,7 +41,11 @@ private actor Engine {
     private var report = "未启动"
     private var lastEvent = ""
 
-    init(owner: uid_t) { self.owner = owner }
+    init(owner: uid_t) {
+        self.owner = owner
+        let home = getpwuid(owner).map { String(cString: $0.pointee.pw_dir) } ?? "/var/empty"
+        directory = URL(fileURLWithPath: home).appending(path: "Library/Application Support/SingScope")
+    }
 
     func status(_ reply: Reply) {
         // The session stays active during a rebuild even when no child is running.
@@ -67,7 +72,7 @@ private actor Engine {
             guard geteuid() == 0 else { throw TunnelError("服务需要系统权限。") }
             let token = UUID().uuidString + UUID().uuidString
             let prepared = try TunnelProfile.prepare(raw, secret: token)
-            try CoreCheck.validate(prepared.config, binary: binary)
+            try CoreCheck.validate(prepared.config, binary: binary, directory: directory)
             activity = ProcessInfo.processInfo.beginActivity(
                 options: [.suddenTerminationDisabled], reason: "Active TUN")
             let api = Controller(port: TunnelProfile.port, secret: token)
@@ -95,7 +100,7 @@ private actor Engine {
         let process = Process()
         process.executableURL = binary
         process.arguments = ["run", "-c", "stdin"]
-        process.currentDirectoryURL = URL(fileURLWithPath: "/var/empty")
+        process.currentDirectoryURL = directory
         process.environment = ["HOME": "/var/empty", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

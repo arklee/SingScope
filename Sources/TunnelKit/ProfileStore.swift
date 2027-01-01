@@ -38,9 +38,9 @@ public actor ProfileStore {
         defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= TunnelProfile.limit
-        else { throw TunnelError("配置必须是普通文件，最大 128 KB。") }
+        else { throw TunnelError("配置必须是普通文件，最大 8 MB。") }
         let data = handle.readData(ofLength: TunnelProfile.limit + 1)
-        guard data.count <= TunnelProfile.limit else { throw TunnelError("配置超过 128 KB。") }
+        guard data.count <= TunnelProfile.limit else { throw TunnelError("配置超过 8 MB。") }
         return data
     }
 
@@ -97,32 +97,13 @@ public actor ProfileStore {
 
     private func verify(_ data: Data) throws -> TunnelProfile.Prepared {
         let plan = try TunnelProfile.prepare(data, secret: UUID().uuidString)
-        try CoreCheck.validate(plan.config, binary: binary)
-        try CoreCheck.validate(plan.localTrial(), binary: binary)
+        try CoreCheck.validate(plan.config, binary: binary, directory: directory)
+        try CoreCheck.validate(plan.localTrial(), binary: binary, directory: directory)
         return plan
     }
 
-    // Strip only the parts managed by the app, and list every omission before
-    // confirmation. Reject unsupported policy fields instead of losing rules.
     static func normalize(_ data: Data) throws -> (Data, [String]) {
-        guard data.count <= TunnelProfile.limit,
-            var root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { throw TunnelError("请选择标准 JSON 配置文件，最大 128 KB。") }
-        var ignored: [String] = []
-        if root.removeValue(forKey: "inbounds") != nil { ignored.append("inbounds") }
-        if let raw = root["experimental"] {
-            guard let exp = raw as? [String: Any], exp.keys.allSatisfy({ $0 == "clash_api" }) else {
-                throw TunnelError("experimental 仅支持由应用接管的 clash_api，请先移除其他选项。")
-            }
-            root.removeValue(forKey: "experimental")
-            if !exp.isEmpty { ignored.append("experimental.clash_api") }
-        }
-        if var route = root["route"] as? [String: Any],
-            route.removeValue(forKey: "auto_detect_interface") != nil
-        {
-            root["route"] = route
-            ignored.append("route.auto_detect_interface")
-        }
+        let (root, ignored) = try TunnelProfile.source(data)
         if ignored.isEmpty { return (data, []) }
         return (
             try JSONSerialization.data(

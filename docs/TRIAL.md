@@ -1,4 +1,4 @@
-# SingScope 0.6.0 试用与切换
+# SingScope 0.6.1 试用与切换
 
 ## 本机试用
 
@@ -10,7 +10,8 @@
 配置和日志可能包含敏感信息，不要上传。tun.json 以明文存放于当前用户的 Application Support/SingScope 目录。可用下列命令对两种配置做离线检查，不启动服务。
 
 ```sh
-dist/SingScope.app/Contents/MacOS/SingScope --check-tun < "$HOME/Library/Application Support/SingScope/tun.json"
+app="$PWD/dist/SingScope.app/Contents/MacOS/SingScope"
+(cd "$HOME/Library/Application Support/SingScope" && "$app" --check-tun < tun.json)
 ```
 
 ## 审查记录
@@ -19,6 +20,6 @@ Antigravity 对打包预览和源码做了两轮审查。第一轮指出未连�
 
 ## 替换现有代理前
 
-- **分流和 DNS**。远程域名集与 GEOIP 分流尚不支持。私有地址匹配和协议嗅探不能完全复现其他软件的 LAN 和 QUIC 策略。未匹配的请求使用默认出站。使用系统 DNS，无法保证解析请求经过代理。
+- **分流和 DNS**。用[分流示例](CONFIG.md)核对域名、IP、DNS 和默认出口。私有地址匹配和协议嗅探不能完全复现其他软件的 LAN 和 QUIC 策略。
 - **实机接管与回退**。在允许短暂断网的环境中，按 [TUN 验收清单](TUN.md) 验证配对安装、双栈路由、真实节点、局域网、DNS、进程归属及停止和卸载。Surge 运行时禁止启动 TUN。
 - **唤醒与切网**。按 [恢复测试](RECOVERY.md) 验证真实合盖唤醒、换热点、断网重连和 GUI 退出后恢复。默认没有外站探测，无法证明代理端到端可用。重建期间没有断网保护。

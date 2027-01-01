@@ -1,4 +1,4 @@
-# 原生 TUN · 0.6.0 开发版
+# 原生 TUN · 0.6.1 开发版
 
 当前阶段完成了本机编译、配置检查、路由冲突测试、匿名 XPC 通信和安装包静态检查。尚未执行管理员安装、系统 Mach 服务连接、实际 utun 收发或路由恢复测试。已验证模拟唤醒、切网决策及本机回环连接重置，尚未验证真实唤醒和切网。首次切换应在允许短暂断网的独立环境验证。
 
@@ -14,9 +14,9 @@
 | dist/SingScope-Tunnel.pkg | 安装或更新配对的系统服务及专用内核 |
 | dist/Remove-SingScope-Tunnel.pkg | 卸载系统服务和专用内核，保留用户配置 |
 
-## 受限的 tun.json
+## 主配置 tun.json
 
-本机试用和 TUN 共用 [主配置](CONFIG.md)，支持受限的 outbounds、route、dns、log 和 [recovery_url](RECOVERY.md)。高级独立内核使用 config.json。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
+本机试用和 TUN 共用 [主配置](CONFIG.md)，原生策略由 sing-box 检查，可选 [recovery_url](RECOVERY.md) 由 SingScope 消费。高级独立内核使用 config.json。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
 
 ```json
 {
@@ -31,8 +31,8 @@
 }
 ```
 
-- 接受 direct、selector、socks、http、shadowsocks、trojan、vless、vmess、hysteria2、tuic 的部分参数。支持有限的 TLS、uTLS、Reality 和 transport 字段。路由动作支持 route、reject、sniff 和限定范围的 hijack-dns。具体字段见 [TunnelProfile.swift](../Sources/TunnelKit/TunnelProfile.swift)。额外字段、任意文件引用、插件、外部规则集和自定义入站会被拒绝。
-- 运行时固定生成 IPv4 / IPv6 双栈 tun 入站，MTU 1400，启用自动出口识别、进程识别及协议嗅探。默认使用系统解析器，不改系统 DNS 设置，不保证 DNS 查询通过远端节点。更具体的路由可能绕过 TUN。
+- 只使用可信配置。TUN 内核以 root 身份运行，会按配置打开规则集、证书、缓存和日志等文件。相对路径基于主配置目录。
+- 默认生成双栈 TUN 入站，MTU 1400。默认开启自动出口识别和进程识别。协议嗅探及 DNS 分流由配置指定。不会更改系统 DNS 设置，更具体的路由可能绕过 TUN。
 - 控制器仅监听 127.0.0.1:19092。每次启动重新生成密钥。运行配置经 stdin 传入内核。用户的 tun.json 可能包含明文节点凭据，请妥善保管。
 
 ## 服务与权限

@@ -1,6 +1,6 @@
 # SingScope
 
-macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.6.0 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控。可选的原生 TUN 开发版增加了睡眠唤醒和切网恢复。
+macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.6.1 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控。可选的原生 TUN 开发版增加了睡眠唤醒和切网恢复。
 
 ![演示](docs/preview.png)
 
@@ -8,11 +8,11 @@ macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts�
 
 点「导入 / 编辑」或「配置与启动 → 主配置」。本机试用和原生 TUN 共用 `~/Library/Application Support/SingScope/tun.json`，可直接用编辑器修改。点「导入配置…」可预览本地 JSON，确认后复制到主配置。不会启动内核。点「… → 恢复上一版」可以撤回上次导入。手动编辑不产生历史记录。
 
-[配置写法与导入范围](docs/CONFIG.md) · [VLESS Vision 示例](examples/vless-vision.json)
+[配置写法与导入范围](docs/CONFIG.md) · [VLESS Vision 示例](examples/vless-vision.json) · [国内外分流示例](examples/cn-split.json)
 
 ## 先试用单个节点
 
-0.6.0 可在不接管系统网络的情况下使用 tun.json。打开「导入 / 编辑 → 检查」，检查通过后点「本机试用…」，核对默认出站类型后确认。仅在测试应用内指定 HTTP 或 SOCKS5 代理 `127.0.0.1:17890`。不需要安装 pkg。请勿把 macOS 系统代理指向此端口。其他本机进程也可以使用这个端口。
+0.6.1 可在不接管系统网络的情况下使用 tun.json。打开「导入 / 编辑 → 检查」，检查通过后点「本机试用…」，核对默认出站类型后确认。仅在测试应用内指定 HTTP 或 SOCKS5 代理 `127.0.0.1:17890`。不需要安装 pkg。请勿把 macOS 系统代理指向此端口。其他本机进程也可以使用这个端口。
 
 试用使用同一份出站和规则，保留系统路由，已有 VPN 仍可能处理 DNS 和代理连接。试用不提供全机统计或 TUN 自动恢复。结束时先撤销测试应用内的代理，再点菜单栏「停止本机试用」。退出界面会保留后台内核。更多信息见 [试用范围和切换前验收](docs/TRIAL.md)。
 

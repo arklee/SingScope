@@ -1,0 +1,56 @@
+{
+  "log": { "level": "warn" },
+  "dns": {
+    "servers": [
+      { "type": "local", "tag": "system" },
+      {
+        "type": "https", "tag": "cn-dns", "server": "223.5.5.5",
+        "tls": { "server_name": "dns.alidns.com" }, "path": "/dns-query"
+      },
+      {
+        "type": "https", "tag": "proxy-dns", "server": "1.1.1.1",
+        "tls": { "server_name": "cloudflare-dns.com" }, "path": "/dns-query",
+        "detour": "edge"
+      }
+    ],
+    "rules": [
+      { "rule_set": "local-direct", "server": "system" },
+      { "rule_set": "geosite-cn", "server": "cn-dns" }
+    ],
+    "final": "proxy-dns"
+  },
+  "outbounds": [
+    {
+      "type": "vless", "tag": "edge", "server": "192.0.2.10", "server_port": 443,
+      "uuid": "7ca3ff17-9a2d-40ed-a25a-732f2c2c3015", "flow": "xtls-rprx-vision",
+      "tls": { "enabled": true, "server_name": "node.example.org" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "default_domain_resolver": "system",
+    "rule_set": [
+      {
+        "type": "inline", "tag": "local-direct",
+        "rules": [
+          { "domain_suffix": ["localhost", "lan", "local", "home.arpa"] },
+          { "domain_regex": ["^[^.]+$"] }
+        ]
+      },
+      { "type": "local", "tag": "geosite-cn", "format": "binary", "path": "rules/geosite-cn.srs" },
+      { "type": "local", "tag": "geoip-cn", "format": "binary", "path": "rules/geoip-cn.srs" }
+    ],
+    "rules": [
+      { "action": "sniff" },
+      { "network": ["udp", "tcp"], "port": 53, "action": "hijack-dns" },
+      { "rule_set": "local-direct", "outbound": "direct" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "rule_set": "geosite-cn", "action": "resolve", "server": "cn-dns" },
+      { "rule_set": "geosite-cn", "outbound": "direct" },
+      { "action": "resolve", "route_only": true },
+      { "rule_set": "geoip-cn", "outbound": "direct" },
+      { "protocol": "quic", "action": "reject" }
+    ],
+    "final": "edge"
+  }
+}

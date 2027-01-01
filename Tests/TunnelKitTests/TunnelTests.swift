@@ -19,19 +19,18 @@ private typealias Object = [String: Any]
     #expect(api?["secret"] as? String == "test")
 }
 
-@Test func unsafeInputRejected() throws {
-    let base = try #require(JSONSerialization.jsonObject(with: TunnelProfile.example) as? Object)
-    for extra: Object in [
-        ["inbounds": []], ["experimental": [:]], ["log": ["output": "/tmp/log"]], ["services": []],
-        ["route": ["final": "direct", "rule_set": []]],
-        ["route": ["final": "direct", "rules": [["action": "hijack-dns"]]]],
-        ["outbounds": [["type": "shadowsocks", "tag": "direct", "plugin": "x"]]],
-        ["outbounds": [["type": "trojan", "tag": "direct", "tls": ["certificate_path": "/etc/file"]]]],
-        ["outbounds": [["type": "direct", "tag": "direct", "server": ["path": "x"]]]],
-        ["outbounds": [["type": "direct", "tag": "direct", "TLS": [:]]]],
-    ] {
-        let data = try JSONSerialization.data(withJSONObject: base.merging(extra) { _, new in new })
-        #expect(throws: TunnelError.self) { try TunnelProfile.render(data, secret: "secret") }
+@Test func managedFieldsAndBoundedInput() throws {
+    let raw = Data(
+        """
+        {"inbounds":[{"type":"http","listen":"0.0.0.0","listen_port":9000}],
+         "outbounds":[{"type":"direct","tag":"direct"}],
+         "experimental":{"clash_api":{"secret":"external","external_controller":"0.0.0.0:9090"}}}
+        """.utf8)
+    let plan = try TunnelProfile.prepare(raw, secret: "session")
+    for bytes in [plan.config, try plan.localTrial()] {
+        let text = String(decoding: bytes, as: UTF8.self)
+        #expect(!text.contains("0.0.0.0:9090") && !text.contains("9000"))
+        #expect(!text.contains(#""secret":"external""#))
     }
     #expect(throws: TunnelError.self) {
         try TunnelProfile.render(Data(count: TunnelProfile.limit + 1), secret: "secret")
@@ -171,7 +170,12 @@ func daemonRefusesStart() async throws {
     let duplicate = Data(
         #"{"outbounds":[{"tag":"x","type":"direct"},{"tag":"x","type":"direct"}],"route":{"final":"x"}}"#
             .utf8)
-    #expect(throws: TunnelError.self) { try TunnelProfile.prepare(duplicate, secret: "test") }
+    if let binary = ProcessInfo.processInfo.environment["SINGSCOPE_CHECK"] {
+        let config = try TunnelProfile.prepare(duplicate, secret: "test").config
+        #expect(throws: TunnelError.self) {
+            try CoreCheck.validate(config, binary: URL(fileURLWithPath: binary))
+        }
+    }
 }
 
 // scripts/test-vision.py supplies a temporary TLS peer and HTTP endpoint.

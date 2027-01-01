@@ -28,7 +28,7 @@ public struct LocalProfile: Sendable {
     }
 
     // Only the private runtime snapshot gets a session credential.
-    init(_ source: Data, apiPort: UInt16, existing: Bool = false) throws {
+    init(_ source: Data, apiPort: UInt16, existing: Bool = false, managedTrial: Bool = false) throws {
         typealias Object = [String: Any]
         guard var root = try JSONSerialization.jsonObject(with: source) as? Object,
             let inputs = root["inbounds"] as? [Object], !inputs.isEmpty
@@ -43,10 +43,11 @@ public struct LocalProfile: Sendable {
             }
         }
         try requireCanonical(root, ["inbounds", "services", "endpoints", "experimental"])
-        guard root["services"] == nil, root["endpoints"] == nil else {
-            throw ServiceError("本机模式暂不支持 services 和 endpoints。")
-        }
         isTrial = inputs.count == 1 && inputs[0]["tag"] as? String == "_singscope_trial"
+        let native = managedTrial || (existing && isTrial)
+        guard native || (root["services"] == nil && root["endpoints"] == nil) else {
+            throw ServiceError("独立内核暂不支持 services 和 endpoints。")
+        }
         var listeners: [UInt16] = []
         for input in inputs {
             try requireCanonical(input, ["type", "listen", "listen_port", "set_system_proxy"])
@@ -64,7 +65,7 @@ public struct LocalProfile: Sendable {
         }
         var experimental = root["experimental"] as? Object ?? [:]
         try requireCanonical(experimental, ["debug", "v2ray_api", "clash_api"])
-        guard experimental["debug"] == nil, experimental["v2ray_api"] == nil,
+        guard native || (experimental["debug"] == nil && experimental["v2ray_api"] == nil),
             experimental["clash_api"] == nil || experimental["clash_api"] is Object
         else {
             throw ServiceError("本机模式仅开放 Clash API 控制接口。")

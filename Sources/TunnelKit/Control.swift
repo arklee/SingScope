@@ -79,12 +79,12 @@ public enum TunnelClient {
 }
 
 public enum CoreCheck {
-    public static func validate(_ config: Data, binary: URL) throws {
+    public static func validate(_ config: Data, binary: URL, directory: URL? = nil) throws {
         let proc = Process()
         proc.executableURL = binary
         proc.arguments = ["check", "-c", "stdin"]
         proc.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/var/empty"]
-        proc.currentDirectoryURL = URL(fileURLWithPath: "/var/empty")
+        proc.currentDirectoryURL = directory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         try feed(config, to: proc)

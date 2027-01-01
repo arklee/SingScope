@@ -100,7 +100,7 @@ public actor CoreService {
         guard files.isExecutableFile(atPath: executable.path) else {
             throw ServiceError("未找到内置 sing-box，请使用打包后的 SingScope.app。")
         }
-        let profile = try LocalProfile(trial ?? Data(contentsOf: editableFile()), apiPort: apiPort)
+        let profile = try LocalProfile(trial ?? Data(contentsOf: editableFile()), apiPort: apiPort, managedTrial: trial != nil)
         let file = directory.appending(path: ".check-\(UUID().uuidString).json")
         defer { try? files.removeItem(at: file) }
         try write(profile.data, to: file)
