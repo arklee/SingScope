@@ -19,6 +19,7 @@ func bytes(_ value: Double) -> String {
     @Published var needsCleanup = false
     @Published var message: String?
     @Published var tunnel = false
+    @Published var recoveryReport = ""
     @Published var installed = false
     @Published var blockers = ["正在检查网络状态"]
     @Published var panel = false
@@ -27,7 +28,7 @@ func bytes(_ value: Double) -> String {
     private var meter = Meter()
     private var tick = 100
     var label: String {
-        if tunnel { return failed ? "TUN · 控制器暂不可用" : "原生 TUN" }
+        if tunnel { return failed ? "TUN · 正在检查连接" : "原生 TUN" }
         if needsCleanup { return "服务异常" }
         if let managed { return failed ? "控制器暂不可用" : "本机代理 · " + portsText(managed) }
         return source.map { "本机 · 127.0.0.1:\($0.port)" } ?? "离线演示" }

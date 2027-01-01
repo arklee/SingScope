@@ -9,13 +9,14 @@ public enum TunnelID {
 
 // No shell commands, executable names, paths, or arbitrary launch options.
 @objc public protocol TunnelControl {
+    func diagnostics(reply: @escaping @Sendable (String, String) -> Void)
     func status(reply: @escaping @Sendable (String, String) -> Void)
     func start(_ profile: Data, reply: @escaping @Sendable (String, String) -> Void)
     func stop(reply: @escaping @Sendable (String, String) -> Void)
 }
 
 public enum TunnelCommand: Sendable {
-    case status
+    case status, diagnostics
     case start(Data)
     case stop
 }
@@ -45,6 +46,7 @@ public enum TunnelClient {
             }
             let reply: @Sendable (String, String) -> Void = { response.finish($0, $1) }
             switch command {
+            case .diagnostics: helper.diagnostics(reply: reply)
             case .status: helper.status(reply: reply)
             case .start(let data): helper.start(data, reply: reply)
             case .stop: helper.stop(reply: reply)

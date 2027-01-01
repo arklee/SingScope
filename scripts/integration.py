@@ -62,6 +62,17 @@ with tempfile.TemporaryDirectory() as work, listen() as target:
                 threading.Thread(target=pump,args=(peer,client),daemon=True).start()
                 subprocess.run(["swift","test","--filter","liveCore"],check=True,timeout=120,
                     env=dict(os.environ,SINGSCOPE_TEST_PORT=str(api),SINGSCOPE_TEST_SECRET=secret))
+        # Soft reset must drop the old flow without stopping the listener.
+        with socket.create_connection((host, port), timeout=3) as fresh:
+            fresh.sendall(bytes([5, 1, 0]))
+            assert read_exact(fresh, 2) == bytes([5, 0])
+            fresh.sendall(bytes([5,1,0,1])+socket.inet_aton(host)+target.getsockname()[1].to_bytes(2,"big"))
+            assert read_exact(fresh,10)[:2] == bytes([5,0])
+            peer, _ = target.accept()
+            with peer:
+                peer.sendall(b"recovered")
+                assert read_exact(fresh, 9) == b"recovered"
+            print("Recovered SOCKS transfer, same core PID", proc.pid)
     finally:
         proc.terminate()
         proc.wait(timeout=5)

@@ -1,6 +1,6 @@
-# 原生 TUN · 0.3.0 开发版
+# 原生 TUN · 0.4.0 开发版
 
-当前阶段完成了本机编译、配置检查、路由冲突测试、匿名 XPC 通信和安装包静态检查。尚未执行管理员安装、系统 Mach 服务连接、实际 utun 收发或路由恢复测试。没有验证唤醒后的行为。首次切换应在允许短暂断网的独立环境验证。
+当前阶段完成了本机编译、配置检查、路由冲突测试、匿名 XPC 通信和安装包静态检查。尚未执行管理员安装、系统 Mach 服务连接、实际 utun 收发或路由恢复测试。已验证模拟唤醒、切网决策及本机回环连接重置，尚未验证真实唤醒和切网。首次切换应在允许短暂断网的独立环境验证。
 
 ## 不切换网络即可检查
 
@@ -16,7 +16,7 @@
 
 ## 受限的 tun.json
 
-本机模式继续使用 config.json。TUN 模式只接受标准 JSON 的 outbounds、route.final 和可选的 route.rules。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
+本机模式继续使用 config.json。TUN 模式只接受标准 JSON 的 outbounds、route.final 和可选的 route.rules、[recovery_url](RECOVERY.md)。不会把本机代理配置直接交给 root。下面是测试结构，192.0.2.10 为文档保留地址，不能作为真实节点。
 
 ```json
 {
@@ -37,9 +37,13 @@
 
 ## 服务与权限
 
-服务名为 local.arkli.SingScope.tunnel，文件位于 /Library/PrivilegedHelperTools/local.arkli.SingScope.tunnel/，系统任务位于 /Library/LaunchDaemons/local.arkli.SingScope.tunnel.plist。安装包记录构建用户 UID 和配套应用 CDHash。系统服务使用签名要求校验连接，检查当前控制台用户，XPC 接口只有状态、启动和停止。重新构建后若 CDHash 变化，应先用旧版停止 TUN，再更新配套服务。不要在隧道运行时覆盖应用。
+服务名为 local.arkli.SingScope.tunnel，文件位于 /Library/PrivilegedHelperTools/local.arkli.SingScope.tunnel/，系统任务位于 /Library/LaunchDaemons/local.arkli.SingScope.tunnel.plist。安装包记录构建用户 UID 和配套应用 CDHash。系统服务使用签名要求校验连接，检查当前控制台用户，XPC 接口提供状态、恢复诊断、启动和停止。重新构建后若 CDHash 变化，应先用旧版停止 TUN，再更新配套服务。不要在隧道运行时覆盖应用。
 
 安装服务不会自动启动 TUN。仅在无冲突时，通过「刷新 → 启动 TUN」并确认接管。退出 GUI 不会自动停止隧道。停止请使用菜单栏「停止 TUN」或管理面板。服务监测控制台用户和网络冲突，遇到冲突时尝试停止自身内核。无需手工删除其他软件的 utun 或重置整机路由。
+
+## 自动恢复
+
+TUN 启动后，服务在后台区分网络暂时不可用、隧道自身异常和其他代理接管。用户主动停止或检测到冲突后不自动重启。恢复使用本次已验证的配置，不读取磁盘上还未应用的更改。详见 [恢复策略及验证方法](RECOVERY.md)。
 
 ## 独立环境验收清单
 

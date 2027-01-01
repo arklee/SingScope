@@ -13,10 +13,24 @@ public enum TunnelGuard {
         }
     }
 
+    public struct Inspection: Sendable {
+        public let conflicts: [String]
+        public let missingRoutes: Bool
+        public let hasDefault: Bool
+        var warnings: [String] {
+            conflicts + (missingRoutes ? ["隧道没有完整接管 IPv4 和 IPv6 路由"] : [])
+        }
+    }
+
     public static func blockers(surge: Bool, proxy: Bool, routes: String, own: String? = nil) -> [String] {
+        analyze(surge: surge, proxy: proxy, routes: routes, own: own).warnings
+    }
+
+    static func analyze(surge: Bool, proxy: Bool, routes: String, own: String? = nil) -> Inspection {
         var result: [String] = []
         if surge { result.append("Surge 正在运行") }
         if proxy { result.append("系统代理或自动代理已开启") }
+        var hasDefault = false
         var detected = Set<String>()
         var owned = Set<Int>()
         for line in routes.split(separator: "\n") {
@@ -25,6 +39,9 @@ public enum TunnelGuard {
             let name = String(parts[3])
             let dest = String(parts[0])
             let split = splitRoute(dest)
+            if dest == "default", !["lo", "utun", "ppp", "ipsec", "tun"].contains(where: name.hasPrefix) {
+                hasDefault = true
+            }
             if name == own {
                 if let split { owned.insert(split) }
                 continue
@@ -37,14 +54,15 @@ public enum TunnelGuard {
                 && (Int(dest.split(separator: "/").last ?? "") ?? 128) <= 8
             if split != nil || subrange
                 || (dest == "default" && ["utun", "ppp", "tun", "ipsec"].contains(where: name.hasPrefix))
-                || dest.hasPrefix("172.29.255/") || dest.hasPrefix("172.29.255.") || dest.hasPrefix("fd8a:7c31:6d25:")
+                || dest.hasPrefix("172.29.255/") || dest.hasPrefix("172.29.255.")
+                || dest.hasPrefix("fd8a:7c31:6d25:")
             {
                 detected.insert(name)
             }
         }
-        if own != nil && owned.count != 4 { result.append("隧道没有完整接管 IPv4 和 IPv6 路由") }
         if !detected.isEmpty { result.append("已有隧道路由或地址冲突：" + detected.sorted().joined(separator: "、")) }
-        return result
+        return Inspection(
+            conflicts: result, missingRoutes: own != nil && owned.count != 4, hasDefault: hasDefault)
     }
 
     private static func read(_ bin: String, _ args: [String], allowEmpty: Bool = false) throws -> String {
@@ -66,6 +84,11 @@ public enum TunnelGuard {
     }
 
     public static func inspect(own: String? = nil) throws -> [String] {
+        let report = try inspectNetwork(own: own)
+        return report.warnings + (report.hasDefault ? [] : ["未找到物理默认路由"])
+    }
+
+    public static func inspectNetwork(own: String?) throws -> Inspection {
         let surge = try !read("/usr/bin/pgrep", ["-ix", "Surge"], allowEmpty: true).isEmpty
         guard let proxy = SCDynamicStoreCopyProxies(nil) as? [String: Any] else {
             throw TunnelError("无法读取系统代理。")
@@ -77,8 +100,8 @@ public enum TunnelGuard {
         let routes =
             try read("/usr/sbin/netstat", ["-rn", "-f", "inet"]) + "\n"
             + read("/usr/sbin/netstat", ["-rn", "-f", "inet6"])
-        guard routes.contains("Netif"), routes.contains("default") else { throw TunnelError("未找到默认路由。") }
-        return blockers(surge: surge, proxy: enabled, routes: routes, own: own)
+        guard routes.contains("Netif") else { throw TunnelError("无法读取系统路由。") }
+        return analyze(surge: surge, proxy: enabled, routes: routes, own: own)
     }
 
     public static func check() throws {
@@ -87,6 +110,8 @@ public enum TunnelGuard {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TunnelError("无法检查端口。") }
         defer { close(fd) }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)

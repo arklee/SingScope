@@ -84,7 +84,17 @@ public enum TunnelProfile {
         return node
     }
 
+    public struct Probe: Sendable {
+        public let url: URL
+        public let final: String
+        public let direct: String
+    }
+
     public static func render(_ data: Data, secret: String) throws -> Data {
+        try prepare(data, secret: secret).config
+    }
+
+    public static func prepare(_ data: Data, secret: String) throws -> (config: Data, probe: Probe?) {
         guard data.count <= limit, !secret.isEmpty,
             let root = try JSONSerialization.jsonObject(with: data) as? Object,
             let nodes = root["outbounds"] as? [Object], (1...32).contains(nodes.count),
@@ -92,11 +102,27 @@ public enum TunnelProfile {
         else {
             throw TunnelError("tun.json 需要 outbounds 和 route，最大 128 KB。")
         }
-        _ = try fields(root, children: ["outbounds", "route"])
-        let outputs = try nodes.map(outbound)
+        _ = try fields(root, children: ["outbounds", "route", "recovery_url"])
+        var outputs = try nodes.map(outbound)
         var route = try fields(routing, strings: ["final"], children: ["rules"])
         guard let final = route["final"] as? String, outputs.contains(where: { $0["tag"] as? String == final })
         else { throw TunnelError("route.final 必须指向有效的出站。") }
+        var probe: Probe?
+        if let raw = root["recovery_url"] {
+            guard let text = raw as? String, text.utf8.count <= 1024,
+                let url = URL(string: text), url.scheme == "https", let host = url.host, !host.isEmpty,
+                url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                !final.contains("/"), final != ".", final != ".."
+            else {
+                throw TunnelError("recovery_url 需要 HTTPS 地址，不能包含凭据、参数或片段。出站名不能含斜线。")
+            }
+            let direct = "_singscope_direct_probe"
+            guard !outputs.contains(where: { $0["tag"] as? String == direct }) else {
+                throw TunnelError("出站名与恢复检测保留名称冲突。")
+            }
+            outputs.append(["type": "direct", "tag": direct])
+            probe = Probe(url: url, final: final, direct: direct)
+        }
         var rules: [Object] = [["action": "sniff"]]
         if let raw = routing["rules"] {
             guard let list = raw as? [Object], list.count <= 512 else {
@@ -129,7 +155,9 @@ public enum TunnelProfile {
             "dns": ["servers": [["type": "local", "tag": "system"]]],
             "experimental": ["clash_api": ["external_controller": "127.0.0.1:\(port)", "secret": secret]],
         ]
-        return try JSONSerialization.data(
-            withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
+        return (
+            try JSONSerialization.data(
+                withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes]), probe
+        )
     }
 }

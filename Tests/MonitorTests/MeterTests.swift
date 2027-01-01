@@ -37,11 +37,17 @@ func liveCore() async throws {
     let env = ProcessInfo.processInfo.environment
     let port = try #require(UInt16(env["SINGSCOPE_TEST_PORT"] ?? ""))
     let api = Controller(port: port, secret: try #require(env["SINGSCOPE_TEST_SECRET"]))
+    #expect(await api.alive())
     let before = try await api.read()
     try await Task.sleep(for: .milliseconds(600))
     let after = try await api.read()
     #expect(after.downloadTotal > before.downloadTotal)
     #expect(after.connections?.first?.ip == "127.0.0.1")
     #expect(after.connections?.first?.chains?.contains("direct") == true)
+    #expect(await api.receivingTraffic())
+    #expect(await api.resetConnections())
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await (api.read().connections ?? []).isEmpty)
+    #expect(await api.alive())
     await #expect(throws: URLError.self) { _ = try await Controller(port: port, secret: "invalid").read() }
 }

@@ -1,12 +1,14 @@
 # SingScope
 
-macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.3.0 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控，新增可选的原生 TUN 开发版。
+macOS 14+ 原生菜单栏工具，使用 Swift 6、AppKit、SwiftUI 和 Charts。0.4.0 支持本机 HTTP / SOCKS 代理、用户级后台运行和连接监控。可选的原生 TUN 开发版增加了睡眠唤醒和切网恢复。
 
 ![演示](docs/preview.png)
 
 ## 原生 TUN
 
 参见 [TUN 配置、权限及验收说明](docs/TUN.md)。仅编译应用不会安装特权服务。Surge 运行或存在隧道冲突时，应用和服务端都会拦截启动。实际系统服务安装和接管尚未验证。
+
+TUN 自动恢复由特权服务执行。默认只做本地检查，用户可以在 tun.json 中指定 HTTPS 探测地址。详见 [恢复策略及验证方法](docs/RECOVERY.md)。本机代理和外部只读模式不执行这些操作。
 
 ## 本机代理
 
@@ -52,6 +54,7 @@ python3 scripts/integration.py
 # 仅检查 TUN 配置和匿名 XPC，不安装服务、不启动 TUN
 SINGSCOPE_CHECK="$SINGBOX_BIN" swift test --filter TunnelKitTests
 python3 scripts/audit-tunnel.py
+python3 scripts/test-recovery.py
 ```
 
 服务测试使用随机标签和临时目录，验证接管、无效配置、端口冲突、失败回滚、密钥更新与停止。流量测试在回环地址建立独立 SOCKS 连接，验证真实采样及错误密钥拒绝。两者均无需 sudo。
@@ -59,5 +62,5 @@ python3 scripts/audit-tunnel.py
 ## 后续计划
 
 - M2 在独立环境验证特权安装、系统 XPC 授权、双栈接管、进程归属、异常清理与卸载。
-- M3 验证睡眠唤醒、Wi-Fi 切换与离线恢复。等待物理链路稳定，分别检测 DNS、直连和代理，连续失败时按退避策略恢复。
+- M3 在独立环境验证真实休眠、Wi-Fi 切换、断网回连和故障重建。
 - M4 评估原生 SubscribeConnections 事件流、短连接覆盖和后台开销，增加历史回放。

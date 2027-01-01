@@ -44,10 +44,10 @@ struct Dashboard: View {
                 }
             } else if model.failed {
                 ContentUnavailableView("无法读取本机控制器", systemImage: "network.slash",
-                    description: Text("请检查端口、密钥和 Clash API 设置。每 4 秒自动重试。"))
+                    description: Text(model.tunnel ? (model.recoveryReport.isEmpty ? "后台正在检查网络。" : model.recoveryReport) : "请检查端口、密钥和 Clash API 设置。每 4 秒自动重试。"))
             } else { Spacer(); ProgressView(); Spacer() }
             HStack {
-                Text(model.managed != nil ? "本机代理 · 仅统计经过此内核的流量" : model.source == nil ? "模拟数据 · 未连接代理" : "只读采样 · 仅统计经过此内核的流量")
+                Text(model.tunnel ? "原生 TUN · 已启用自动恢复" : model.managed != nil ? "本机代理 · 仅统计经过此内核的流量" : model.source == nil ? "模拟数据 · 未连接代理" : "只读采样 · 仅统计经过此内核的流量")
                 Spacer()
                 Text("按总速率排序 · 点按查看连接")
             }.font(.caption).foregroundStyle(.secondary)

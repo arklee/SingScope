@@ -34,6 +34,7 @@ extension Model {
     func syncTunnel() async throws {
         installed = TunnelID.installed
         let key = installed ? try await TunnelClient.send(.status) : ""
+        recoveryReport = installed ? (try? await TunnelClient.send(.diagnostics)) ?? "" : ""
         if !key.isEmpty {
             guard !tunnel else { return }
             tunnel = true
@@ -78,11 +79,13 @@ extension Model {
                     guard !key.isEmpty else { throw TunnelError("未收到控制器凭据。") }
                     tunnel = true
                     start(Controller(port: TunnelProfile.port, secret: key))
+                    recoveryReport = "正在检查隧道"
                     message = "TUN 已启动。"
                 case .disconnect:
                     _ = try await TunnelClient.send(.stop)
                     tunnel = false
                     start()
+                    recoveryReport = ""
                     message = "TUN 已停止。"
                 }
             } catch {
@@ -126,7 +129,13 @@ struct TunnelPanel: View {
                 }
                 Text("启动后通过 utun 接管 IPv4 和 IPv6 默认流量。保留系统 DNS 设置。初始 tun.json 仅直连，请先配置自己的出站和规则。")
                     .fixedSize(horizontal: false, vertical: true)
-                Text("退出界面后隧道继续运行。服务安装和隧道启动是两个独立操作。")
+                Divider()
+                Label("唤醒与切网自动恢复", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+                if model.installed && !model.recoveryReport.isEmpty && model.recoveryReport != "未启动" {
+                    Text(model.recoveryReport).font(.callout).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("退出界面后仍会检查网络。默认只检查本机，网络恢复后可能断开旧连接。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("显示配置") { model.operate(.reveal) }
@@ -148,6 +157,15 @@ struct TunnelPanel: View {
                 }
             }.padding(8)
         }.onAppear { model.operate(.refresh) }
+            .task(id: model.tunnel) {
+                guard model.tunnel else { return }
+                while !Task.isCancelled {
+                    if let report = try? await TunnelClient.send(.diagnostics), !Task.isCancelled {
+                        model.recoveryReport = report
+                    }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                }
+            }
             .alert("启动 TUN 并接管默认路由？", isPresented: $confirm) {
                 Button("取消", role: .cancel) {}
                 Button("启动 TUN") { model.operate(.connect) }

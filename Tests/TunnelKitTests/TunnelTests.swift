@@ -1,8 +1,8 @@
 import Foundation
 import Testing
 
-@testable import TunnelKit
 @testable import TunnelDaemon
+@testable import TunnelKit
 
 private typealias Object = [String: Any]
 
@@ -61,6 +61,7 @@ private final class Echo: NSObject, NSXPCListenerDelegate, TunnelControl {
         conn.resume()
         return true
     }
+    func diagnostics(reply: @escaping @Sendable (String, String) -> Void) { reply("ok", "") }
     func status(reply: @escaping @Sendable (String, String) -> Void) { reply("mock", "") }
     func start(_ profile: Data, reply: @escaping @Sendable (String, String) -> Void) {
         reply("", profile == TunnelProfile.example ? "blocked" : "malformed")
@@ -113,11 +114,15 @@ func daemonRefusesStart() async throws {
     let listener = NSXPCListener.anonymous()
     listener.delegate = delegate
     listener.resume()
-    defer { listener.invalidate(); withExtendedLifetime(delegate) {} }
+    defer {
+        listener.invalidate()
+        withExtendedLifetime(delegate) {}
+    }
     func request(_ command: TunnelCommand) async throws -> String {
         try await TunnelClient.request(command, on: NSXPCConnection(listenerEndpoint: listener.endpoint))
     }
     #expect(try await request(.status).isEmpty)
+    #expect(try await request(.diagnostics) == "未启动")
     let reasons = try TunnelGuard.inspect()
     do {
         _ = try await request(.start(Data()))
@@ -126,5 +131,7 @@ func daemonRefusesStart() async throws {
         let expected = reasons.isEmpty ? "服务需要系统权限。" : reasons.joined(separator: "；")
         #expect(error.localizedDescription == expected)
     }
+    #expect(try await request(.stop).isEmpty)
+    #expect(try await request(.diagnostics) == "TUN 已停止")
     #expect(try await request(.status).isEmpty)
 }
